@@ -16,31 +16,21 @@ use tracing_subscriber::{layer::Context, Layer};
 use crate::state::LOG_BUFFER_CAPACITY;
 use crate::websocket::Hub;
 
-/// Layer yang menyalin event tracing ke ring buffer + broadcast + WS hub.
-pub struct LogLayer {
+/// Sink log satu masa hidup server: ring buffer + broadcast + WS hub.
+#[derive(Clone)]
+pub struct LogSink {
     tx: broadcast::Sender<String>,
     ring: Arc<Mutex<VecDeque<String>>>,
     hub: Hub,
 }
 
-impl LogLayer {
+impl LogSink {
     pub fn new(
         tx: broadcast::Sender<String>,
         ring: Arc<Mutex<VecDeque<String>>>,
         hub: Hub,
     ) -> Self {
         Self { tx, ring, hub }
-    }
-
-    /// Format satu event menjadi satu baris log. Pure (kecuali timestamp),
-    /// dipakai juga oleh unit test.
-    pub fn format_line(level: &str, message: &str, fields: &[(String, String)]) -> String {
-        let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut line = format!("{ts} [{level}] {message}");
-        for (k, v) in fields {
-            let _ = write!(line, " {k}={v}");
-        }
-        line
     }
 
     fn push_line(&self, line: String, level: &str, message: &str) {
@@ -56,6 +46,80 @@ impl LogLayer {
             "log",
             serde_json::json!({"line": line, "level": level, "message": message}),
         );
+    }
+}
+
+/// Sink log bersama yang bisa diganti antar-start.
+///
+/// Subscriber tracing global hanya bisa dipasang sekali per proses, jadi
+/// `LogLayer` global menunjuk ke sink bersama ini: setiap `start_server`
+/// memasang sink miliknya, `stop` melepasnya. Log start kedua tidak
+/// bocor ke ring/hub start pertama.
+#[derive(Clone, Default)]
+pub struct SharedLogSink {
+    inner: Arc<Mutex<Option<Arc<LogSink>>>>,
+}
+
+impl SharedLogSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pasang sink server yang sedang start; kembalikan handle-nya untuk
+    /// dilepas lagi saat stop.
+    pub fn set(&self, sink: LogSink) -> Arc<LogSink> {
+        let arc = Arc::new(sink);
+        *self.inner.lock().unwrap() = Some(arc.clone());
+        arc
+    }
+
+    /// Lepas sink hanya bila yang terpasang masih sink ini (start lain
+    /// yang lebih baru tidak ikut terlepas).
+    pub fn clear_if_same(&self, sink: &Arc<LogSink>) {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(current) = guard.as_ref() {
+            if Arc::ptr_eq(current, sink) {
+                *guard = None;
+            }
+        }
+    }
+
+    fn current(&self) -> Option<Arc<LogSink>> {
+        self.inner.lock().unwrap().clone()
+    }
+}
+
+/// Layer yang menyalin event tracing ke ring buffer + broadcast + WS hub.
+pub struct LogLayer {
+    sink: SharedLogSink,
+}
+
+impl LogLayer {
+    pub fn new(
+        tx: broadcast::Sender<String>,
+        ring: Arc<Mutex<VecDeque<String>>>,
+        hub: Hub,
+    ) -> Self {
+        let sink = SharedLogSink::new();
+        sink.set(LogSink::new(tx, ring, hub));
+        Self { sink }
+    }
+
+    /// Layer yang menulis ke sink bersama (dipakai subscriber global yang
+    /// dipasang sekali; sink diganti setiap start server).
+    pub fn with_shared_sink(sink: SharedLogSink) -> Self {
+        Self { sink }
+    }
+
+    /// Format satu event menjadi satu baris log. Pure (kecuali timestamp),
+    /// dipakai juga oleh unit test.
+    pub fn format_line(level: &str, message: &str, fields: &[(String, String)]) -> String {
+        let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut line = format!("{ts} [{level}] {message}");
+        for (k, v) in fields {
+            let _ = write!(line, " {k}={v}");
+        }
+        line
     }
 }
 
@@ -125,7 +189,9 @@ impl<S: Subscriber> Layer<S> for LogLayer {
             return;
         }
         let line = Self::format_line(&level, &message, &fields);
-        self.push_line(line, &level, &message);
+        if let Some(sink) = self.sink.current() {
+            sink.push_line(line, &level, &message);
+        }
     }
 }
 
@@ -140,5 +206,29 @@ mod tests {
         assert!(line.contains("server jalan"));
         assert!(line.contains("port=8080"));
         assert!(line.contains('T')); // timestamp RFC3339
+    }
+
+    #[test]
+    fn shared_sink_swap_and_clear_if_same() {
+        let shared = SharedLogSink::new();
+        let (tx1, _) = broadcast::channel(4);
+        let ring1 = Arc::new(Mutex::new(VecDeque::new()));
+        let first = shared.set(LogSink::new(tx1, ring1.clone(), Hub::new()));
+        shared.current().unwrap().push_line("satu".into(), "INFO", "satu");
+        assert_eq!(ring1.lock().unwrap().len(), 1);
+
+        // Start kedua mengganti sink: log baru masuk ring kedua saja.
+        let (tx2, _) = broadcast::channel(4);
+        let ring2 = Arc::new(Mutex::new(VecDeque::new()));
+        let second = shared.set(LogSink::new(tx2, ring2.clone(), Hub::new()));
+        shared.current().unwrap().push_line("dua".into(), "INFO", "dua");
+        assert_eq!(ring1.lock().unwrap().len(), 1);
+        assert_eq!(ring2.lock().unwrap().len(), 1);
+
+        // Stop start pertama tidak melepas sink start kedua.
+        shared.clear_if_same(&first);
+        assert!(shared.current().is_some());
+        shared.clear_if_same(&second);
+        assert!(shared.current().is_none());
     }
 }

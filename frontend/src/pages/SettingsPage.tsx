@@ -4,10 +4,11 @@ import { CheckCircle2, Database, Download, HardDriveDownload, HeartPulse, Refres
 import { fetchHealth } from '../api/bots'
 import { fetchWatchdogStatus, updateWatchdogSettings } from '../api/watchdog'
 import { createBackup, deleteBackup, fetchAppSettings, fetchAutoBackupSettings, fetchBackups, restoreBackup, updateAppSettings, updateAutoBackupSettings } from '../api/misc'
-import { DEFAULT_BASE_URL, useSettingsStore, useUiStore } from '../stores/settings'
+import { DEFAULT_BASE_URL, useSettingsStore, useUiStore, type BackendMode } from '../stores/settings'
 import { Badge, Card, EmptyState, ErrorState, LoadingSpinner, PageHeader } from '../components/ui'
 import { ConfirmDialog } from '../components/Modal'
 import { AiProvidersSection } from '../components/AiProvidersSection'
+import { OnDeviceBackendSection } from '../components/OnDeviceBackendSection'
 import type { AutoBackupSettings, Backup } from '../types'
 
 const inputCls =
@@ -22,6 +23,8 @@ export function SettingsPage() {
   const setBaseUrl = useSettingsStore((s) => s.setBaseUrl)
   const setApiKey = useSettingsStore((s) => s.setApiKey)
   const setTheme = useSettingsStore((s) => s.setTheme)
+  const backendMode = useSettingsStore((s) => s.backendMode)
+  const setBackendMode = useSettingsStore((s) => s.setBackendMode)
 
   const [urlDraft, setUrlDraft] = useState(baseUrl)
   const [keyDraft, setKeyDraft] = useState(apiKey)
@@ -157,6 +160,36 @@ export function SettingsPage() {
       <PageHeader title="Settings" subtitle="Koneksi backend, tampilan, dan backup" />
 
       <Card>
+        <h2 className="mb-3 font-bold">Mode Backend</h2>
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setBackendMode('remote' as BackendMode)}
+              className={`rounded-full px-4 py-2 text-sm font-semibold ${backendMode === 'remote' ? 'bg-primary text-white' : 'bg-ink/10 dark:bg-darktext/10'}`}
+            >
+              Remote server
+            </button>
+            <button
+              type="button"
+              onClick={() => setBackendMode('ondevice' as BackendMode)}
+              className={`rounded-full px-4 py-2 text-sm font-semibold ${backendMode === 'ondevice' ? 'bg-primary text-white' : 'bg-ink/10 dark:bg-darktext/10'}`}
+            >
+              Di perangkat ini
+            </button>
+          </div>
+          <p className="text-sm text-ink/60 dark:text-darktext/60">
+            {backendMode === 'remote'
+              ? 'Aplikasi terhubung ke backend TeleCore yang berjalan di server, PC, atau Termux.'
+              : 'Backend TeleCore berjalan lokal di perangkat ini (127.0.0.1:1945) selama foreground service aktif. Perangkat di bawah spesifikasi tetap memakai mode Remote server.'}
+          </p>
+        </div>
+      </Card>
+
+      {backendMode === 'ondevice' ? (
+        <OnDeviceBackendSection />
+      ) : (
+      <Card>
         <h2 className="mb-3 font-bold">Koneksi Backend</h2>
         <div className="space-y-3">
           <label className="block text-sm">
@@ -229,6 +262,7 @@ export function SettingsPage() {
           )}
         </div>
       </Card>
+      )}
 
       <Card>
         <h2 className="mb-3 font-bold">Tampilan & Bahasa</h2>
@@ -448,11 +482,11 @@ export function SettingsPage() {
         <dl className="space-y-1 text-sm">
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Aplikasi</dt>
-            <dd className="font-medium">TeleCore v1.4.0</dd>
+            <dd className="font-medium">TeleCore v1.5.0</dd>
           </div>
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Backend</dt>
-            <dd className="font-medium">Rust (Axum) — berjalan di server/PC/Termux, bukan di dalam aplikasi</dd>
+            <dd className="font-medium">Rust (Axum) — mode Remote server, atau lokal di perangkat ini bila spesifikasi memenuhi syarat</dd>
           </div>
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Biometrik</dt>

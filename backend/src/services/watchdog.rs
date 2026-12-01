@@ -21,6 +21,7 @@ use crate::api::notifications::create_notification;
 use crate::bot::get_bot_token;
 use crate::models::{now_rfc3339, Bot};
 use crate::services::log_activity;
+use crate::shutdown::ShutdownToken;
 use crate::state::AppState;
 
 pub const WATCHDOG_DEFAULT_INTERVAL_MINUTES: i64 = 5;
@@ -92,16 +93,27 @@ pub async fn watchdog_auto_restart(state: &AppState) -> bool {
 
 /// Loop background watchdog: cek, lalu tidur sepanjang interval
 /// (interval dibaca ulang setiap putaran agar perubahan setting berlaku).
-pub async fn watchdog_loop(state: AppState) {
+/// Tidur awal dan antar-putaran bisa diinterupsi token shutdown.
+pub async fn watchdog_loop(state: AppState, shutdown: ShutdownToken) {
     // Beri waktu server start + polling jalan sebelum cek pertama.
-    tokio::time::sleep(Duration::from_secs(60)).await;
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+        _ = shutdown.cancelled() => return,
+    }
     loop {
+        if shutdown.is_cancelled() {
+            break;
+        }
         if let Err(e) = check_all_bots(&state).await {
             tracing::error!("Watchdog error: {e}");
         }
         let interval = watchdog_interval_minutes(&state).await;
-        tokio::time::sleep(Duration::from_secs((interval.max(1) * 60) as u64)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs((interval.max(1) * 60) as u64)) => {},
+            _ = shutdown.cancelled() => break,
+        }
     }
+    tracing::info!("Watchdog berhenti.");
 }
 
 pub async fn check_all_bots(state: &AppState) -> anyhow::Result<()> {

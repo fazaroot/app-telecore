@@ -59,11 +59,41 @@ fitur berbayar di TeleCore.
 - **Live Logs** — halaman Logs: 200 baris log server terakhir, live via
   WebSocket (fallback polling 5 detik).
 - **Per-bot analytics** — breakdown statistik per bot + export CSV.
-- Versi: backend `1.4.0` (`/api/health`), aplikasi `TeleCore v1.4.0`.
+- Versi: backend `1.5.0` (`/api/health`), aplikasi `TeleCore v1.5.0`.
 - **v1.2.1** — perbaikan bug halaman My Bots blank putih: form AI di modal
   pengaturan bot dereferensi `configBot` yang masih null saat halaman
   di-render. Ditambah `ErrorBoundary` agar error render menampilkan layar
   error yang bisa dipulihkan, bukan layar putih.
+
+## Yang baru di v1.5.0 — Backend on-device (di perangkat ini)
+
+Semua fitur di bawah ini **gratis, tanpa paywall di mana pun**.
+
+- **Dua mode backend di Settings → Mode Backend.** *Remote server* adalah
+  perilaku lama: APK terhubung ke Backend URL + API key yang diisi user
+  (mis. instabox), dan tetap menjadi default untuk user lama. *Di perangkat
+  ini* menjalankan backend Rust yang sama secara lokal di dalam APK, bind
+  hanya `127.0.0.1:1945`, dengan data di penyimpanan privat aplikasi.
+- **Gerbang spesifikasi.** Mode on-device hanya bisa dimulai bila syarat keras
+  lolos: Android 8.0 (API 26)+, ABI `arm64-v8a` dan library native bisa
+  dimuat, RAM total minimal 2 GB dan bukan perangkat low-RAM, serta ruang
+  kosong minimal 200 MB. RAM di bawah 4 GB, ruang kosong di bawah 500 MB,
+  dan optimasi baterai yang masih aktif ditampilkan sebagai peringatan,
+  bukan pemblokir. Hasil cek per item tampil di Settings dalam Bahasa
+  Indonesia.
+- **Service lokal + self-test.** Backend lokal berjalan sebagai foreground
+  service dengan notifikasi persisten; toggle auto-start dan WakeLock tersedia
+  (WakeLock hanya selama backend lokal berjalan). Tombol **Tes backend
+  perangkat** menjalankan self-test dari WebView ke `/api/health` dan
+  menampilkan hasil mentah yang bisa disalin. Secret lokal dibuat di perangkat
+  dan tidak ikut Android backup.
+- **Batas jujur on-device.** Backend lokal hanya bisa diakses dari perangkat
+  yang sama; webhook masuk dan klien MCP eksternal tidak bisa menjangkaunya
+  dari internet, jadi gunakan mode polling. Android/HyperOS dapat menghentikan
+  service (mis. saat aplikasi dibersihkan dari recents atau baterai sangat
+  dibatasi) sehingga bot berhenti sampai service jalan lagi. Data lokal
+  terpisah dari data server remote; mengganti mode tidak memindahkan data.
+  Lihat [docs/ANDROID.md](docs/ANDROID.md).
 
 ## Yang baru di v1.4.0 — Visual Automation Builder + perbaikan notifikasi/Users
 

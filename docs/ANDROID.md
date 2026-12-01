@@ -3,22 +3,53 @@
 Dokumen ini menjelaskan cara membangun APK TeleCore, menginstalnya di
 perangkat, dan menghubungkannya ke backend.
 
-## Arsitektur v1 — baca dulu
+## Arsitektur v1.5 — dua mode backend
 
-APK TeleCore **hanya berisi frontend React** (dibungkus Capacitor) — backend
-Rust **tidak tertanam di dalam APK**. Backend adalah server terpisah yang
-harus berjalan di server/PC/Termux, dan aplikasi terhubung ke backend lewat
-URL yang diatur di menu **Settings** di dalam aplikasi.
+TeleCore punya dua mode backend, dipilih di **Settings → Mode Backend**:
+
+1. **Remote server** (default untuk user lama) — APK terhubung ke backend
+   Rust terpisah lewat Backend URL + API key yang diisi user (mis. instabox,
+   PC, atau Termux). Mode ini tidak berubah dari versi sebelumnya.
+2. **Di perangkat ini (on-device)** — backend Rust yang sama berjalan lokal
+   di dalam APK sebagai library native (`libtelecore_backend.so`, arm64-v8a)
+   yang dimulai oleh foreground service Android. Backend lokal bind hanya
+   `127.0.0.1:1945` dan datanya berada di penyimpanan privat aplikasi.
 
 ```
-┌─────────────────────┐   HTTP(S) / WebSocket   ┌──────────────────────┐
-│  TeleCore APK       │ ───────────────────────▶ │  telecore-backend    │
-│  (Capacitor + React)│   URL diatur di Settings │  (Axum + SQLite)     │
-└─────────────────────┘                          └──────────────────────┘
+Remote:    ┌─────────────┐   HTTP(S) / WS    ┌──────────────────────┐
+           │ TeleCore APK│ ────────────────▶ │ telecore-backend     │
+           └─────────────┘  URL di Settings  │ (server terpisah)    │
+                                             └──────────────────────┘
+On-device: ┌──────────────────────────────────────────────────────────┐
+           │ TeleCore APK: WebView ──▶ 127.0.0.1:1945 (Rust lokal)  │
+           └──────────────────────────────────────────────────────────┘
 ```
 
-Menanam server Axum lengkap di dalam WebView Capacitor tidak dicoba di v1;
-pendekatan ini didokumentasikan apa adanya, bukan disembunyikan.
+### Spesifikasi minimum on-device
+
+Mode on-device hanya bisa dimulai bila syarat keras berikut lolos; hasil cek
+per item tampil di Settings:
+
+- Android 8.0 (API 26) atau lebih baru.
+- ABI `arm64-v8a` tersedia dan library native bisa dimuat.
+- RAM total minimal 2 GB dan perangkat bukan low-RAM device.
+- Ruang kosong minimal 200 MB.
+
+Peringatan (tidak memblokir): RAM di bawah 4 GB, ruang kosong di bawah
+500 MB, optimasi baterai masih aktif untuk TeleCore.
+
+### Batas jujur on-device
+
+- Backend lokal hanya bisa diakses dari perangkat yang sama. Webhook masuk
+  dan klien MCP eksternal tidak bisa menjangkaunya dari internet; gunakan
+  mode polling untuk bot.
+- Android/HyperOS dapat menghentikan foreground service (mis. aplikasi
+  dibersihkan dari recents, batas baterai agresif, atau restart perangkat
+  tanpa auto-start). Selama service berhenti, bot tidak menerima pesan.
+- Data lokal (database + secret) terpisah dari data server remote dan tidak
+  ikut Android backup. Mengganti mode tidak memindahkan data.
+- WakeLock parsial hanya ditahan selama backend lokal berjalan dan toggle-nya
+  aktif; ini memakai baterai tambahan.
 
 ## Membangun APK (GitHub Actions)
 
@@ -31,8 +62,11 @@ Tidak ada build Gradle lokal — APK hanya dibangun di GitHub Actions.
      `telecore-backend` Linux x86_64.
    - `frontend` — `npm ci`, `npm test`, `npm run build` di `frontend/`.
    - `android` — `needs: frontend`; build ulang frontend, `npx cap sync
-     android`, lalu `./gradlew assembleDebug`. APK divalidasi (harus ada dan
-     berukuran > 1 MB) sebelum diunggah.
+     android`, pasang Rust target `aarch64-linux-android` + `cargo-ndk`,
+     bangun `libtelecore_backend.so` ke `android/app/src/main/jniLibs/`
+     (library hasil generate tidak di-commit), lalu `./gradlew
+     assembleDebug`. APK divalidasi harus berisi
+     `lib/arm64-v8a/libtelecore_backend.so` sebelum diunggah.
 3. Unduh artifact **`telecore-debug-apk`** dari halaman run yang berhasil.
    Di dalamnya ada `app-debug.apk`.
 
@@ -54,6 +88,19 @@ Tidak ada build Gradle lokal — APK hanya dibangun di GitHub Actions.
    [SIGNING.md](SIGNING.md).
 
 ## Menjalankan backend & menghubungkan aplikasi
+
+### Mode on-device (di perangkat ini)
+
+1. Buka TeleCore → **Settings → Mode Backend → Di perangkat ini**.
+2. Periksa hasil cek spesifikasi. Bila ada item **Gagal**, mode ini tidak
+   bisa dimulai di perangkat tersebut; gunakan mode Remote server.
+3. Ketuk **Mulai**, lalu **Gunakan backend perangkat**. Aplikasi mengambil
+   koneksi lokal dari plugin dan menguji `/api/health`.
+4. Gunakan **Tes backend perangkat** untuk self-test dan menyalin hasil
+   mentahnya bila perlu dilaporkan. Aktifkan auto-start bila backend lokal
+   harus mencoba jalan lagi setelah perangkat restart (best-effort).
+
+### Mode remote server
 
 1. Jalankan backend di mesin yang terjangkau dari HP:
    - **Di PC/server (Linux):** unduh artifact `telecore-server-linux-x86_64`
@@ -107,7 +154,7 @@ Untuk penggunaan di luar jaringan rumah tepercaya:
 | applicationId | `com.telecore.app` |
 | minSdk | 26 (Android 8.0) |
 | compileSdk / targetSdk | 35 |
-| versionCode / versionName | 1 / `1.0.0` |
+| versionCode / versionName | 1 / `1.5.0` |
 | Capacitor | 7.x (`@capacitor/core` 7.6.x) |
 | Gradle wrapper | 8.11.1, AGP 8.7.2, JDK 21 (di CI) |
 
@@ -124,7 +171,12 @@ Untuk penggunaan di luar jaringan rumah tepercaya:
 - `ACCESS_NETWORK_STATE` — deteksi status jaringan (plugin Network).
 - `POST_NOTIFICATIONS` — notifikasi lokal (Android 13+ meminta izin runtime).
 - `VIBRATE` — getar untuk notifikasi.
-- `RECEIVE_BOOT_COMPLETED` — penjadwalan ulang notifikasi setelah reboot.
+- `RECEIVE_BOOT_COMPLETED` — penjadwalan ulang notifikasi setelah reboot dan
+  auto-start best-effort backend lokal bila toggle-nya aktif.
+- `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE` — foreground service
+  backend lokal on-device.
+- `WAKE_LOCK` — WakeLock parsial hanya selama backend lokal berjalan dan
+  toggle-nya aktif.
 
 ## Pengembangan lokal (tanpa Android Studio)
 
@@ -142,13 +194,17 @@ Setiap perubahan frontend harus diikuti `npm run build` + `npm run sync`
 sebelum APK dibangun ulang di CI. Workflow CI sudah melakukan kedua langkah
 itu secara otomatis.
 
-## Batasan v1
+## Batasan v1.5
 
-- Backend **tidak tertanam** di APK; aplikasi tidak berguna tanpa backend
-  yang berjalan terpisah.
+- Mode on-device hanya untuk perangkat `arm64-v8a` yang lolos gerbang
+  spesifikasi; perangkat lain tetap memakai mode Remote server.
+- Backend lokal tidak terjangkau dari internet (webhook masuk/MCP eksternal
+  tidak bisa menjangkaunya); gunakan polling.
+- Android/HyperOS dapat menghentikan service lokal; ketahanan di perangkat
+  nyata harus diuji di perangkat target.
 - Hanya tersedia APK **debug**; belum ada signing release
   (lihat [SIGNING.md](SIGNING.md)).
-- Koneksi backend lokal memakai HTTP cleartext — lihat catatan keamanan
-  di atas.
+- Koneksi backend lokal memakai HTTP cleartext ke `127.0.0.1` — lihat catatan
+  keamanan di atas.
 - Notifikasi memakai `LocalNotifications` (lokal, dijadwalkan dari
   aplikasi); belum ada push notification server (FCM).

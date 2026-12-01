@@ -7,6 +7,7 @@ import { PinLockScreen } from './components/PinLock'
 import { usePinStore } from './stores/pin'
 import { useSettingsStore } from './stores/settings'
 import { syncStatusBar } from './utils/statusBar'
+import { ensureOnDeviceBackendRunning } from './api/onDeviceBackend'
 import { DashboardPage } from './pages/DashboardPage'
 import { BotsPage } from './pages/BotsPage'
 import { InboxPage } from './pages/InboxPage'
@@ -50,6 +51,13 @@ export default function App() {
   useEffect(() => {
     void syncStatusBar(theme)
   }, [theme])
+
+  // Mode on-device + auto-start: pastikan backend lokal berjalan lalu arahkan
+  // koneksi ke 127.0.0.1:1945. Sekali saat aplikasi dibuka; aman di web dan
+  // tidak pernah throw (kegagalan terlihat lewat status di Settings).
+  useEffect(() => {
+    void ensureOnDeviceBackendRunning()
+  }, [])
 
   if (!initialized) {
     return (

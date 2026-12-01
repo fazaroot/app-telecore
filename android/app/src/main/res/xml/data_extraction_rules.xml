@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aturan ekstraksi data untuk Android 12+ (android:dataExtractionRules).
+  Data backend on-device (database bot, secret lokal) dikecualikan dari
+  cloud backup maupun transfer antar-perangkat.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="telecore-backend/" />
+        <exclude domain="sharedpref" path="telecore_backend.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="telecore-backend/" />
+        <exclude domain="sharedpref" path="telecore_backend.xml" />
+    </device-transfer>
+</data-extraction-rules>

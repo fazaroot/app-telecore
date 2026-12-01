@@ -6,6 +6,7 @@
 //!   (lihat `api::bots`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -17,18 +18,29 @@ use crate::{bot::get_bot_token, middleware::sanitize_log};
 #[derive(Clone)]
 pub struct PollingManager {
     tasks: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    /// Di-set oleh `stop_all` (shutdown server): setelah itu `start`
+    /// menolak task baru agar tidak ada polling yang hidup melewati stop.
+    /// Manager baru dibuat untuk setiap start server.
+    stopped: Arc<AtomicBool>,
 }
 
 impl PollingManager {
     pub fn new() -> Self {
         Self {
             tasks: Arc::new(Mutex::new(HashMap::new())),
+            stopped: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Jalankan task polling untuk satu bot (hentikan dulu bila sudah berjalan).
     pub async fn start(&self, state: AppState, bot_id: &str) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         self.stop(bot_id).await;
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         let bot_id_owned = bot_id.to_string();
         let handle = tokio::spawn(polling_loop(state, bot_id_owned.clone()));
         self.tasks.lock().unwrap().insert(bot_id_owned, handle);
@@ -52,11 +64,17 @@ impl PollingManager {
         self.tasks.lock().unwrap().contains_key(bot_id)
     }
 
+    /// Hentikan semua task polling dan tunggu sampai benar-benar selesai.
+    /// Setelah ini manager menolak `start` baru (shutdown server).
     pub async fn stop_all(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         let handles: Vec<JoinHandle<()>> =
             self.tasks.lock().unwrap().drain().map(|(_, h)| h).collect();
-        for h in handles {
+        for h in &handles {
             h.abort();
+        }
+        for h in handles {
+            let _ = h.await;
         }
     }
 }

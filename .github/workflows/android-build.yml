@@ -130,6 +130,26 @@ jobs:
       - name: Capacitor sync
         run: npx cap sync android
 
+      - name: Setup Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build backend native library (arm64-v8a)
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)}"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --manifest-path backend/Cargo.toml --lib
+          SO=android/app/src/main/jniLibs/arm64-v8a/libtelecore_backend.so
+          if [ ! -f "$SO" ]; then
+            echo "::error::Library native tidak ditemukan: $SO"
+            exit 1
+          fi
+          ls -lh "$SO"
+
       - name: Build debug APK
         working-directory: android
         run: |
@@ -149,6 +169,11 @@ jobs:
             echo "::error::APK terlalu kecil ($SIZE bytes), diduga build rusak"
             exit 1
           fi
+          if ! unzip -l "$APK" | grep -q "lib/arm64-v8a/libtelecore_backend.so"; then
+            echo "::error::APK tidak berisi lib/arm64-v8a/libtelecore_backend.so"
+            exit 1
+          fi
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/libtelecore_backend.so|AndroidManifest.xml|classes.dex"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

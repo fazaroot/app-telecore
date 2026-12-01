@@ -1,8 +1,15 @@
 [package]
 name = "telecore-backend"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "TeleCore backend — Telegram Bot Control Center (Axum + SQLite)"
+
+[lib]
+name = "telecore_backend"
+path = "src/lib.rs"
+# cdylib untuk JNI Android (libtelecore_backend.so); rlib agar binary host
+# dan `cargo test` tetap bisa memakai crate ini sebagai library Rust biasa.
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "telecore-backend"
@@ -31,6 +38,11 @@ hex = "0.4"
 base64 = "0.22"
 thiserror = "2"
 anyhow = "1"
+
+# JNI hanya untuk target Android (mode on-device di dalam APK).
+# Build host tidak mengompilasi dependensi ini.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 # Hemat RAM saat build di mesin kecil: tanpa debug info di profil dev.
 [profile.dev]

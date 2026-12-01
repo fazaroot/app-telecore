@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aturan backup untuk Android < 12 (android:fullBackupContent).
+  Data backend on-device (database bot, secret lokal) tidak boleh ikut
+  Android backup.
+-->
+<full-backup-content>
+    <exclude domain="file" path="telecore-backend/" />
+    <exclude domain="sharedpref" path="telecore_backend.xml" />
+</full-backup-content>

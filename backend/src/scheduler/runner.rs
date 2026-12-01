@@ -17,20 +17,31 @@ use crate::bot::telegram::SendMessageParams;
 use crate::models::ScheduledTask;
 use crate::services::log_activity;
 use crate::services::outgoing_webhooks::dispatch_outgoing_event;
+use crate::shutdown::ShutdownToken;
 use crate::state::AppState;
 
 pub const MAX_FAILURES: i64 = 3;
 
-pub async fn scheduler_loop(state: AppState) {
+pub async fn scheduler_loop(state: AppState, shutdown: ShutdownToken) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = interval.tick() => {},
+            _ = shutdown.cancelled() => break,
+        }
+        if shutdown.is_cancelled() {
+            break;
+        }
         if let Err(e) = run_due_tasks(&state).await {
             tracing::error!("Scheduler error: {e}");
+        }
+        if shutdown.is_cancelled() {
+            break;
         }
         // v1.2: auto-backup terjadwal (cek jatuh tempo tiap tick).
         crate::api::backups::maybe_run_auto_backup(&state).await;
     }
+    tracing::info!("Scheduler berhenti.");
 }
 
 pub async fn run_due_tasks(state: &AppState) -> anyhow::Result<()> {

@@ -16,6 +16,7 @@ android/.gradle/
 android/local.properties
 android/*.iml
 android/.idea/
+android/app/src/main/jniLibs/
 *.apk
 *.aab
 *.keystore

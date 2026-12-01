@@ -416,7 +416,7 @@ mod tests {
         let result = dispatch_stateless("initialize", &json!({})).unwrap();
         assert_eq!(result["protocolVersion"], MCP_PROTOCOL_VERSION);
         assert_eq!(result["serverInfo"]["name"], "telecore-mcp");
-        assert_eq!(result["serverInfo"]["version"], "1.4.0");
+        assert_eq!(result["serverInfo"]["version"], "1.5.0");
         assert!(result["capabilities"]["tools"].is_object());
     }
 
@@ -513,6 +513,8 @@ mod tests {
             database_url: "sqlite::memory:".to_string(),
             api_key: "test-key".to_string(),
             rust_log: "info".to_string(),
+            data_dir: None,
+            encryption_key: None,
         };
         let crypto = std::sync::Arc::new(crate::security::Crypto::from_key_bytes([9u8; 32]));
         let telegram = crate::bot::telegram::TelegramClient::new().unwrap();

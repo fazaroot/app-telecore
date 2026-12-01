@@ -741,6 +741,8 @@ mod tests {
             database_url: "sqlite::memory:".to_string(),
             api_key: "test-key".to_string(),
             rust_log: "info".to_string(),
+            data_dir: None,
+            encryption_key: None,
         };
         let crypto =
             std::sync::Arc::new(crate::security::Crypto::from_key_bytes([9u8; 32]));
