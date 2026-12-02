@@ -37,3 +37,6 @@ backups/*.enc
 .idea/
 .vscode/
 *.log
+
+# Artefak backup hasil test lokal
+backend/backups/
