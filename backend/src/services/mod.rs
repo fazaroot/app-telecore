@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod group_moderation;
+pub mod knowledge;
 pub mod outgoing_webhooks;
 pub mod segments;
 pub mod template_vars;

@@ -1,6 +1,6 @@
 [package]
 name = "telecore-backend"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 description = "TeleCore backend — Telegram Bot Control Center (Axum + SQLite)"
 
@@ -39,6 +39,8 @@ hex = "0.4"
 base64 = "0.22"
 thiserror = "2"
 anyhow = "1"
+# v1.8: ekstraksi teks PDF untuk Knowledge Base (Rust murni, tanpa network).
+pdf-extract = "0.8"
 
 # JNI hanya untuk target Android (mode on-device di dalam APK).
 # Build host tidak mengompilasi dependensi ini.

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   BarChart3,
   Bell,
+  BookOpen,
   Bot,
   CalendarClock,
   CreditCard,
@@ -42,6 +43,7 @@ const NAV_ITEMS = [
   { to: '/groups', label: 'Groups', icon: UsersRound },
   { to: '/scheduler', label: 'Scheduler', icon: CalendarClock },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { to: '/knowledge', label: 'Knowledge', icon: BookOpen },
   { to: '/integrations', label: 'Integrations', icon: Plug },
   { to: '/logs', label: 'Logs', icon: ScrollText },
   { to: '/notifications', label: 'Notifications', icon: Bell },
@@ -192,7 +194,7 @@ export function Layout() {
                 ))}
               </div>
               <p className="mt-6 px-3 text-xs text-ink/50 dark:text-darktext/50">
-                TeleCore v1.7.0 — Telegram Bot Control Center
+                TeleCore v1.8.0 — Telegram Bot Control Center
               </p>
             </motion.nav>
           </>

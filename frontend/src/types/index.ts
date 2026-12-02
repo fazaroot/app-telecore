@@ -44,6 +44,9 @@ export interface BotConfig {
   ai_system_prompt?: string
   ai_max_tokens?: number
   ai_temperature?: number
+  // v1.8: Knowledge Base + AI Actions per bot
+  kb_enabled?: boolean
+  ai_actions_enabled?: boolean
   [key: string]: unknown
 }
 
@@ -453,6 +456,53 @@ export interface BotAiSettings {
   ai_system_prompt?: string
   ai_max_tokens?: number
   ai_temperature?: number
+  // v1.8: Knowledge Base + AI Actions per bot
+  kb_enabled?: boolean
+  ai_actions_enabled?: boolean
+}
+
+// --- v1.8: Knowledge Base + AI Actions ---
+
+export interface KnowledgeBase {
+  id: string | number
+  bot_id?: string | number
+  name?: string
+  description?: string | null
+  enabled?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface KnowledgeDocument {
+  id: string | number
+  kb_id?: string | number
+  filename?: string
+  format?: string
+  size_bytes?: number
+  char_count?: number
+  chunk_count?: number
+  created_at?: string
+}
+
+export interface KnowledgeSearchResult {
+  chunk_id?: string | number
+  kb_id?: string | number
+  kb_name?: string
+  document_id?: string | number
+  filename?: string
+  text?: string
+  score?: number
+}
+
+export interface Lead {
+  id: string | number
+  bot_id?: string | number
+  telegram_user_id?: number | string
+  name?: string | null
+  contact?: string | null
+  note?: string | null
+  status?: string
+  created_at?: string
 }
 
 // --- v1.2: Telegram Stars & Payments ---

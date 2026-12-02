@@ -15,6 +15,7 @@ pub mod crm;
 pub mod groups;
 pub mod health;
 pub mod inbox;
+pub mod knowledge;
 pub mod logs;
 pub mod mcp;
 pub mod messages;
@@ -276,6 +277,25 @@ pub fn build_router(state: AppState) -> Router<()> {
                 .delete(ai_providers::delete_provider),
         )
         .route("/ai-providers/:id/test", post(ai_providers::test_provider))
+        // AI Knowledge Base + leads (v1.8)
+        .route(
+            "/knowledge/bases",
+            get(knowledge::list_bases).post(knowledge::create_base),
+        )
+        .route(
+            "/knowledge/bases/:id",
+            put(knowledge::update_base).delete(knowledge::delete_base),
+        )
+        .route(
+            "/knowledge/bases/:id/documents",
+            get(knowledge::list_documents).post(knowledge::upload_document),
+        )
+        .route(
+            "/knowledge/documents/:id",
+            delete(knowledge::delete_document),
+        )
+        .route("/knowledge/search", post(knowledge::search))
+        .route("/knowledge/leads", get(knowledge::list_leads))
         // Watchdog (v1.2)
         .route("/watchdog/status", get(watchdog::get_status))
         .route("/watchdog/settings", put(watchdog::update_settings))

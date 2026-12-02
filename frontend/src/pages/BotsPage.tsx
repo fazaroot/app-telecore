@@ -44,6 +44,8 @@ function BotAiSettingsForm({ botId }: { botId: string | number }) {
   const [providerId, setProviderId] = useState('')
   const [aiEnabled, setAiEnabled] = useState(false)
   const [allowGroups, setAllowGroups] = useState(false)
+  const [kbEnabled, setKbEnabled] = useState(false)
+  const [aiActionsEnabled, setAiActionsEnabled] = useState(false)
   const [systemPrompt, setSystemPrompt] = useState('')
   const [maxTokens, setMaxTokens] = useState('1000')
   const [temperature, setTemperature] = useState('0.7')
@@ -60,6 +62,8 @@ function BotAiSettingsForm({ botId }: { botId: string | number }) {
       setProviderId(b.ai_provider_id !== undefined && b.ai_provider_id !== null ? String(b.ai_provider_id) : '')
       setAiEnabled(Boolean(b.ai_enabled))
       setAllowGroups(Boolean(b.ai_allow_groups))
+      setKbEnabled(Boolean(b.kb_enabled))
+      setAiActionsEnabled(Boolean(b.ai_actions_enabled))
       setSystemPrompt(b.ai_system_prompt ?? '')
       setMaxTokens(b.ai_max_tokens !== undefined ? String(b.ai_max_tokens) : '1000')
       setTemperature(b.ai_temperature !== undefined ? String(b.ai_temperature) : '0.7')
@@ -73,6 +77,8 @@ function BotAiSettingsForm({ botId }: { botId: string | number }) {
         ai_provider_id: providerId === '' ? null : providerId,
         ai_enabled: aiEnabled,
         ai_allow_groups: allowGroups,
+        kb_enabled: kbEnabled,
+        ai_actions_enabled: aiActionsEnabled,
         ai_system_prompt: systemPrompt.trim(),
         ai_max_tokens: Number(maxTokens) || 1000,
         ai_temperature: Number(temperature) || 0.7,
@@ -125,6 +131,20 @@ function BotAiSettingsForm({ botId }: { botId: string | number }) {
             <span className="text-sm font-medium">Izinkan AI membalas di grup</span>
             <input type="checkbox" checked={allowGroups} onChange={(e) => setAllowGroups(e.target.checked)} className="h-5 w-5 accent-primary" />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-sm font-medium">Knowledge Base</span>
+            <input type="checkbox" checked={kbEnabled} onChange={(e) => setKbEnabled(e.target.checked)} className="h-5 w-5 accent-primary" />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-sm font-medium">AI Actions</span>
+            <input type="checkbox" checked={aiActionsEnabled} onChange={(e) => setAiActionsEnabled(e.target.checked)} className="h-5 w-5 accent-primary" />
+          </label>
+          <p className="rounded-xl bg-primary/10 p-3 text-sm text-ink/80 dark:text-darktext/80">
+            Dengan Knowledge Base aktif, potongan dokumen yang relevan dikirim ke provider LLM
+            pilihan Anda saat AI menjawab. AI Actions memungkinkan AI memberi tag ke pengguna,
+            mencatat lead, dan mengirim notifikasi admin. Kelola dokumen dan leads di halaman
+            Knowledge.
+          </p>
           <label className="block text-sm">
             <span className="mb-1 block font-medium">System prompt</span>
             <textarea

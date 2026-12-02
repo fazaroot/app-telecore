@@ -200,6 +200,15 @@ pub struct BotConfiguration {
     pub ai_system_prompt: Option<String>,
     pub ai_max_tokens: i64,
     pub ai_temperature: f64,
+    /// v1.8 (AI Knowledge Base): sertakan konteks dokumen KB saat AI menjawab.
+    #[serde(serialize_with = "ser_i64_bool")]
+    #[sqlx(default)]
+    pub kb_enabled: i64,
+    /// v1.8 (AI Actions): izinkan AI menjalankan aksi terallowlist
+    /// (tag_user, save_lead, notify_admin, save_note).
+    #[serde(serialize_with = "ser_i64_bool")]
+    #[sqlx(default)]
+    pub ai_actions_enabled: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -592,6 +601,55 @@ pub struct GroupModerationLog {
     pub user_id: Option<i64>,
     pub action: String,
     pub reason: Option<String>,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// v1.8: AI Knowledge Base + leads
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct KnowledgeBase {
+    pub id: String,
+    pub bot_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(serialize_with = "ser_i64_bool")]
+    pub enabled: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct KnowledgeDocument {
+    pub id: String,
+    pub kb_id: String,
+    pub filename: String,
+    pub format: String,
+    pub size_bytes: i64,
+    pub char_count: i64,
+    pub chunk_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct KnowledgeChunk {
+    pub id: String,
+    pub kb_id: String,
+    pub document_id: String,
+    pub chunk_index: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct Lead {
+    pub id: String,
+    pub bot_id: String,
+    pub telegram_user_id: i64,
+    pub name: Option<String>,
+    pub contact: Option<String>,
+    pub note: Option<String>,
+    pub status: String,
     pub created_at: String,
 }
 

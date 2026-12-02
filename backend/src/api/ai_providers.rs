@@ -307,6 +307,10 @@ pub struct UpdateBotAiRequest {
     pub ai_system_prompt: Option<String>,
     pub ai_max_tokens: Option<i64>,
     pub ai_temperature: Option<f64>,
+    /// v1.8: sertakan konteks Knowledge Base saat AI menjawab.
+    pub kb_enabled: Option<bool>,
+    /// v1.8: izinkan AI Actions terallowlist (tag/lead/notifikasi/catatan).
+    pub ai_actions_enabled: Option<bool>,
 }
 
 pub async fn update_bot_ai(
@@ -379,6 +383,14 @@ pub async fn update_bot_ai(
         sets.push("ai_temperature = ?".to_string());
         binds.push(serde_json::json!(v));
     }
+    if let Some(v) = req.kb_enabled {
+        sets.push("kb_enabled = ?".to_string());
+        binds.push(serde_json::json!(if v { 1 } else { 0 }));
+    }
+    if let Some(v) = req.ai_actions_enabled {
+        sets.push("ai_actions_enabled = ?".to_string());
+        binds.push(serde_json::json!(if v { 1 } else { 0 }));
+    }
     if sets.is_empty() {
         return Err(AppError::Validation("tidak ada field AI yang diubah".to_string()));
     }
@@ -418,6 +430,8 @@ pub async fn update_bot_ai(
         "ai_system_prompt": cfg.ai_system_prompt,
         "ai_max_tokens": cfg.ai_max_tokens,
         "ai_temperature": cfg.ai_temperature,
+        "kb_enabled": cfg.kb_enabled == 1,
+        "ai_actions_enabled": cfg.ai_actions_enabled == 1,
     })))
 }
 

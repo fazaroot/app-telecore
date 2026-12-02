@@ -59,11 +59,26 @@ fitur berbayar di TeleCore.
 - **Live Logs** — halaman Logs: 200 baris log server terakhir, live via
   WebSocket (fallback polling 5 detik).
 - **Per-bot analytics** — breakdown statistik per bot + export CSV.
-- Versi: backend `1.7.0` (`/api/health`), aplikasi `TeleCore v1.7.0`.
+- Versi: backend `1.8.0` (`/api/health`), aplikasi `TeleCore v1.8.0`.
 - **v1.2.1** — perbaikan bug halaman My Bots blank putih: form AI di modal
   pengaturan bot dereferensi `configBot` yang masih null saat halaman
   di-render. Ditambah `ErrorBoundary` agar error render menampilkan layar
   error yang bisa dipulihkan, bukan layar putih.
+
+## Yang baru di v1.8.0 — AI Knowledge Base + Actions
+
+Semua fitur di bawah ini **gratis, tanpa paywall di mana pun**.
+
+- **Knowledge Base per bot.** Unggah dokumen TXT/MD/JSON/PDF ringan
+  (maks 5 MB) di menu Knowledge; dokumen dipecah menjadi chunk dan
+  diindeks lokal dengan SQLite FTS5 (BM25), tanpa embedding API.
+- **AI menjawab dari dokumen.** AI Smart Reply menyisipkan chunk paling
+  relevan sebagai konteks dan menyebut sumbernya; API key LLM tetap
+  milik user sendiri lewat AI Providers (semua model kompatibel).
+- **AI Actions.** Model dapat memberi tag user, mencatat lead,
+  notifikasi admin, dan menambah catatan user (allowlist, tercatat di
+  activity log). Toggle per bot, nonaktif secara default.
+  Lihat [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md).
 
 ## Yang baru di v1.7.0 — Backup ke Telegram
 

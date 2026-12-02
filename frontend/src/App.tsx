@@ -25,6 +25,7 @@ import { SecurityPage } from './pages/SecurityPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { IntegrationsPage } from './pages/IntegrationsPage'
 import { LogsPage } from './pages/LogsPage'
+import { KnowledgePage } from './pages/KnowledgePage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -89,6 +90,7 @@ export default function App() {
             <Route path="groups" element={<GroupsPage />} />
             <Route path="scheduler" element={<SchedulerPage />} />
             <Route path="analytics" element={<AnalyticsPage />} />
+            <Route path="knowledge" element={<KnowledgePage />} />
             <Route path="integrations" element={<IntegrationsPage />} />
             <Route path="logs" element={<LogsPage />} />
             <Route path="notifications" element={<NotificationsPage />} />

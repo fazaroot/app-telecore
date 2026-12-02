@@ -323,7 +323,12 @@ fn quote_ident(name: &str) -> String {
 }
 
 fn is_user_table(name: &str) -> bool {
-    !name.starts_with("sqlite_") && name != "_sqlx_migrations"
+    // v1.8: tabel bayangan FTS5 (knowledge_fts_data/_idx/_content/
+    // _docsize/_config) tidak boleh disalin langsung — indeks dibangun
+    // ulang oleh INSERT ke knowledge_fts itu sendiri.
+    !name.starts_with("sqlite_")
+        && name != "_sqlx_migrations"
+        && !name.starts_with("knowledge_fts_")
 }
 
 #[derive(Debug, Clone)]
