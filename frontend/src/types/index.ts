@@ -497,6 +497,12 @@ export interface AutoBackupSettings {
   frequency?: 'daily' | 'weekly' | string
   hour?: number
   retention?: number
+  // v1.7: pengiriman hasil auto-backup ke Telegram
+  telegram_enabled?: boolean
+  telegram_bot_id?: string | null
+  telegram_chat_id?: number | null
+  last_telegram_delivery_at?: string | null
+  last_telegram_error?: string | null
 }
 
 export interface AppSettings {

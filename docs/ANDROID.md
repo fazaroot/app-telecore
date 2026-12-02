@@ -176,7 +176,7 @@ Untuk penggunaan di luar jaringan rumah tepercaya:
 | applicationId | `com.telecore.app` |
 | minSdk | 26 (Android 8.0) |
 | compileSdk / targetSdk | 35 |
-| versionCode / versionName | 1 / `1.6.0` |
+| versionCode / versionName | 1 / `1.7.0` |
 | Capacitor | 7.x (`@capacitor/core` 7.6.x) |
 | Gradle wrapper | 8.11.1, AGP 8.7.2, JDK 21 (di CI) |
 

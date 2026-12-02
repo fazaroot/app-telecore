@@ -54,6 +54,12 @@ pub fn build_router(state: AppState) -> Router<()> {
         )
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
 
+    // Restore dari file unggahan (v1.7): file backup bisa sampai 100 MB,
+    // jadi batas body route ini 105 MB (handler menolak file > 100 MB).
+    let backup_upload = Router::new()
+        .route("/backups/restore-upload", post(backups::restore_backup_upload))
+        .layer(DefaultBodyLimit::max(105 * 1024 * 1024));
+
     let api = Router::new()
         // Bots
         .route("/bots", get(bots::list_bots).post(bots::create_bot))
@@ -249,6 +255,10 @@ pub fn build_router(state: AppState) -> Router<()> {
         )
         .route("/backups/auto-settings", get(backups::get_auto_settings).put(backups::update_auto_settings))
         .route("/backups/:id/restore", post(backups::restore_backup))
+        .route(
+            "/backups/:id/send-to-telegram",
+            post(backups::send_backup_to_telegram),
+        )
         .route("/backups/:id", delete(backups::delete_backup))
         // Inbox (v1.2)
         .route("/inbox", get(inbox::list_inbox))
@@ -290,6 +300,7 @@ pub fn build_router(state: AppState) -> Router<()> {
             get(settings::get_settings).put(settings::update_settings),
         )
         .merge(migration)
+        .merge(backup_upload)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

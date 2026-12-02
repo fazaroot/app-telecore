@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Database, Download, HardDriveDownload, HeartPulse, RefreshCw, Trash2, XCircle } from 'lucide-react'
-import { fetchHealth } from '../api/bots'
+import { CheckCircle2, Database, Download, HardDriveDownload, HeartPulse, RefreshCw, Send, Trash2, Upload, XCircle } from 'lucide-react'
+import { fetchBots, fetchHealth } from '../api/bots'
 import { fetchWatchdogStatus, updateWatchdogSettings } from '../api/watchdog'
-import { createBackup, deleteBackup, fetchAppSettings, fetchAutoBackupSettings, fetchBackups, restoreBackup, updateAppSettings, updateAutoBackupSettings } from '../api/misc'
+import { createBackup, deleteBackup, fetchAppSettings, fetchAutoBackupSettings, fetchBackups, restoreBackup, restoreBackupUpload, sendBackupToTelegram, updateAppSettings, updateAutoBackupSettings } from '../api/misc'
+import { restartOnDeviceBackend } from '../api/onDeviceBackend'
 import { DEFAULT_BASE_URL, useSettingsStore, useUiStore, type BackendMode } from '../stores/settings'
 import { Badge, Card, EmptyState, ErrorState, LoadingSpinner, PageHeader } from '../components/ui'
-import { ConfirmDialog } from '../components/Modal'
+import { ConfirmDialog, Modal } from '../components/Modal'
 import { AiProvidersSection } from '../components/AiProvidersSection'
 import { MigrationSection } from '../components/MigrationSection'
 import { OnDeviceBackendSection } from '../components/OnDeviceBackendSection'
@@ -34,6 +35,16 @@ export function SettingsPage() {
   const [deletingBackup, setDeletingBackup] = useState<Backup | null>(null)
   const [backupPassphrase, setBackupPassphrase] = useState('')
   const passphraseOk = backupPassphrase.length >= 8
+  // v1.7: kirim backup ke Telegram
+  const [sendingBackup, setSendingBackup] = useState<Backup | null>(null)
+  const [tgBotId, setTgBotId] = useState('')
+  const [tgChatId, setTgChatId] = useState('')
+  const [tgError, setTgError] = useState<string | null>(null)
+  // v1.7: restore dari file .enc
+  const [restoreFile, setRestoreFile] = useState<File | null>(null)
+  const [confirmRestoreUpload, setConfirmRestoreUpload] = useState(false)
+  const [restoreUploadError, setRestoreUploadError] = useState<string | null>(null)
+  const [restoreUploadNote, setRestoreUploadNote] = useState<string | null>(null)
 
   // Watchdog (v1.2)
   const [wdInterval, setWdInterval] = useState('5')
@@ -45,9 +56,16 @@ export function SettingsPage() {
   const [abHour, setAbHour] = useState('2')
   const [abRetention, setAbRetention] = useState('7')
   const [abLoaded, setAbLoaded] = useState(false)
+  // v1.7: pengiriman auto-backup ke Telegram
+  const [abTelegramEnabled, setAbTelegramEnabled] = useState(false)
+  const [abTelegramBotId, setAbTelegramBotId] = useState('')
+  const [abTelegramChatId, setAbTelegramChatId] = useState('')
+  const [abTelegramError, setAbTelegramError] = useState<string | null>(null)
 
   const serverSettingsQuery = useQuery({ queryKey: ['app-settings'], queryFn: fetchAppSettings })
   const backupsQuery = useQuery({ queryKey: ['backups'], queryFn: fetchBackups })
+  const botsQuery = useQuery({ queryKey: ['bots'], queryFn: fetchBots })
+  const bots = botsQuery.data ?? []
   const watchdogQuery = useQuery({ queryKey: ['watchdog', 'status'], queryFn: fetchWatchdogStatus })
   const autoBackupQuery = useQuery({ queryKey: ['auto-backup-settings'], queryFn: fetchAutoBackupSettings })
 
@@ -66,6 +84,9 @@ export function SettingsPage() {
       setAbFrequency((s.frequency as 'daily' | 'weekly') ?? 'daily')
       setAbHour(String(s.hour ?? 2))
       setAbRetention(String(s.retention ?? 7))
+      setAbTelegramEnabled(Boolean(s.telegram_enabled))
+      setAbTelegramBotId(s.telegram_bot_id ?? '')
+      setAbTelegramChatId(s.telegram_chat_id != null ? String(s.telegram_chat_id) : '')
       setAbLoaded(true)
     }
   }, [autoBackupQuery.data, abLoaded])
@@ -124,6 +145,79 @@ export function SettingsPage() {
     onError: (e: Error) => pushToast(e.message, 'error'),
   })
 
+  const sendTelegramMutation = useMutation({
+    mutationFn: (payload: { backupId: string | number; botId: string | number; chatId: number }) =>
+      sendBackupToTelegram(payload.backupId, payload.botId, payload.chatId),
+    onSuccess: (result) => {
+      pushToast(
+        `Backup terkirim ke Telegram: ${result.filename} (${(result.size_bytes / 1024).toFixed(1)} KB).`,
+        'success',
+      )
+      setSendingBackup(null)
+    },
+    onError: (e: Error) => pushToast(e.message, 'error'),
+  })
+
+  const handleSendToTelegram = () => {
+    if (!sendingBackup) return
+    if (!tgBotId) {
+      setTgError('Pilih bot pengirim dulu.')
+      return
+    }
+    const trimmedChatId = tgChatId.trim()
+    if (!/^-?\d+$/.test(trimmedChatId)) {
+      setTgError('Chat ID harus berupa angka.')
+      return
+    }
+    setTgError(null)
+    const bot = bots.find((b) => String(b.id) === tgBotId)
+    sendTelegramMutation.mutate({
+      backupId: sendingBackup.id,
+      botId: bot?.id ?? tgBotId,
+      chatId: Number(trimmedChatId),
+    })
+  }
+
+  const restoreUploadMutation = useMutation({
+    mutationFn: () => {
+      if (!restoreFile) throw new Error('Pilih file backup (.enc) dulu.')
+      return restoreBackupUpload(restoreFile, backupPassphrase)
+    },
+    onSuccess: async (result) => {
+      setConfirmRestoreUpload(false)
+      setRestoreUploadError(null)
+      setRestoreFile(null)
+      void queryClient.invalidateQueries()
+      const preRestoreNote =
+        result.pre_restore_backup_id != null
+          ? ` ID backup pra-restore: ${String(result.pre_restore_backup_id)}.`
+          : ''
+      if (backendMode === 'ondevice') {
+        try {
+          await restartOnDeviceBackend()
+          const health = await fetchHealth()
+          const note = `Backend lokal dimulai ulang — health OK (status ${health.status ?? 'ok'}, versi ${health.version ?? '—'}). Data hasil restore kini aktif.${preRestoreNote}`
+          setRestoreUploadNote(note)
+          pushToast(note, 'success')
+        } catch (e) {
+          const note = `Restore diterima, tetapi backend lokal gagal dimulai ulang: ${e instanceof Error ? e.message : 'tidak diketahui'}. Mulai ulang backend dari panel Backend di Perangkat Ini agar data hasil restore aktif.${preRestoreNote}`
+          setRestoreUploadNote(note)
+          pushToast(note, 'error')
+        }
+        void queryClient.invalidateQueries()
+      } else {
+        const note = `Restore diterima. Restart backend TeleCore di server agar data hasil restore aktif.${preRestoreNote}`
+        setRestoreUploadNote(note)
+        pushToast(result.message ?? 'Backup dari file dipulihkan.', 'success')
+      }
+    },
+    onError: (e: Error) => {
+      setConfirmRestoreUpload(false)
+      setRestoreUploadError(e.message)
+      pushToast(e.message, 'error')
+    },
+  })
+
   const watchdogMutation = useMutation({
     mutationFn: () =>
       updateWatchdogSettings({
@@ -139,11 +233,15 @@ export function SettingsPage() {
 
   const autoBackupMutation = useMutation({
     mutationFn: () => {
+      const trimmedChatId = abTelegramChatId.trim()
       const body: AutoBackupSettings = {
         enabled: abEnabled,
         frequency: abFrequency,
         hour: Math.min(23, Math.max(0, Number(abHour) || 2)),
         retention: Math.max(1, Number(abRetention) || 7),
+        telegram_enabled: abTelegramEnabled,
+        telegram_bot_id: abTelegramBotId,
+        telegram_chat_id: trimmedChatId === '' ? null : Number(trimmedChatId),
       }
       return updateAutoBackupSettings(body)
     },
@@ -153,6 +251,24 @@ export function SettingsPage() {
     },
     onError: (e: Error) => pushToast(e.message, 'error'),
   })
+
+  const handleSaveAutoBackup = () => {
+    const trimmedChatId = abTelegramChatId.trim()
+    if (abTelegramEnabled && !abTelegramBotId) {
+      setAbTelegramError('Pilih bot pengirim untuk pengiriman Telegram.')
+      return
+    }
+    if (abTelegramEnabled && trimmedChatId === '') {
+      setAbTelegramError('Isi Chat ID tujuan untuk pengiriman Telegram.')
+      return
+    }
+    if (trimmedChatId !== '' && !/^-?\d+$/.test(trimmedChatId)) {
+      setAbTelegramError('Chat ID harus berupa angka.')
+      return
+    }
+    setAbTelegramError(null)
+    autoBackupMutation.mutate()
+  }
 
   const backups = backupsQuery.data ?? []
 
@@ -357,6 +473,7 @@ export function SettingsPage() {
           </span>
           <input
             type="password"
+            aria-label="Passphrase backup"
             value={backupPassphrase}
             onChange={(e) => setBackupPassphrase(e.target.value)}
             placeholder="Dipakai untuk mengenkripsi backup baru dan restore backup"
@@ -401,7 +518,7 @@ export function SettingsPage() {
                       : ''}
                   </p>
                 </div>
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 flex-wrap gap-1">
                   <button
                     type="button"
                     onClick={() => setRestoring(b)}
@@ -410,6 +527,16 @@ export function SettingsPage() {
                     className="flex items-center gap-1 rounded-full bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" /> Restore
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTgError(null)
+                      setSendingBackup(b)
+                    }}
+                    className="flex items-center gap-1 rounded-full bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary"
+                  >
+                    <Send className="h-3.5 w-3.5" /> Kirim ke Telegram
                   </button>
                   <button
                     type="button"
@@ -424,6 +551,58 @@ export function SettingsPage() {
             ))}
           </ul>
         )}
+
+        <div className="mt-4 space-y-3 border-t border-ink/10 pt-4 dark:border-darktext/10">
+          <h3 className="font-bold">Restore dari file</h3>
+          <p className="text-sm text-ink/60 dark:text-darktext/60">
+            Pulihkan backup dari file .enc yang diunggah dari perangkat ini, memakai passphrase backup
+            di atas.
+          </p>
+          <p className="rounded-xl bg-amber-500/15 p-3 text-sm text-amber-700 dark:text-amber-400">
+            Peringatan: file .enc hanya dapat dipulihkan bila kunci enkripsi backend tujuan sama dengan
+            backend asal backup. Untuk memindahkan data antar-mode backend (Remote ↔ Di perangkat ini),
+            gunakan Migrasi Data.
+          </p>
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">File backup (.enc)</span>
+            <input
+              type="file"
+              aria-label="File backup (.enc)"
+              accept=".enc"
+              onChange={(e) => {
+                setRestoreFile(e.target.files?.[0] ?? null)
+                setRestoreUploadError(null)
+                setRestoreUploadNote(null)
+              }}
+              className="w-full text-sm"
+            />
+          </label>
+          {restoreFile && (
+            <p className="text-sm text-ink/60 dark:text-darktext/60">{`File dipilih: ${restoreFile.name}`}</p>
+          )}
+          {restoreUploadError && <p className="text-sm font-medium text-danger">{restoreUploadError}</p>}
+          {restoreUploadNote && (
+            <p className="flex items-center gap-1.5 text-sm font-medium text-success">
+              <CheckCircle2 className="h-4 w-4 shrink-0" /> {restoreUploadNote}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => setConfirmRestoreUpload(true)}
+            disabled={!restoreFile || !passphraseOk || restoreUploadMutation.isPending}
+            title={
+              !restoreFile
+                ? 'Pilih file backup (.enc) dulu'
+                : passphraseOk
+                  ? undefined
+                  : 'Isi passphrase backup (min. 8 karakter) dulu'
+            }
+            className="flex items-center gap-1 rounded-full bg-primary px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+          >
+            <Upload className="h-4 w-4" />
+            {restoreUploadMutation.isPending ? 'Memulihkan…' : 'Restore dari file'}
+          </button>
+        </div>
 
         <div className="mt-4 space-y-3 border-t border-ink/10 pt-4 dark:border-darktext/10">
           <h3 className="font-bold">Auto-Backup Terjadwal</h3>
@@ -467,9 +646,59 @@ export function SettingsPage() {
                 Backup otomatis dibuat di server sesuai jadwal dan ditandai badge &quot;Otomatis&quot;
                 di daftar di atas. Generasi lama di luar retensi dihapus otomatis.
               </p>
+              <div className="space-y-3 border-t border-ink/10 pt-3 dark:border-darktext/10">
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium">Kirim hasil auto-backup ke Telegram</span>
+                  <input
+                    type="checkbox"
+                    aria-label="Kirim hasil auto-backup ke Telegram"
+                    checked={abTelegramEnabled}
+                    onChange={(e) => setAbTelegramEnabled(e.target.checked)}
+                    className="h-5 w-5 accent-primary"
+                  />
+                </label>
+                <label className="block text-sm">
+                  <span className="mb-1 block font-medium">Bot pengirim</span>
+                  <select
+                    aria-label="Bot pengirim auto-backup"
+                    value={abTelegramBotId}
+                    onChange={(e) => setAbTelegramBotId(e.target.value)}
+                    className={inputCls}
+                  >
+                    <option value="">Pilih bot…</option>
+                    {bots.map((bot) => (
+                      <option key={String(bot.id)} value={String(bot.id)}>
+                        {bot.name ?? bot.username ?? `Bot ${String(bot.id)}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm">
+                  <span className="mb-1 block font-medium">Chat ID tujuan</span>
+                  <input
+                    aria-label="Chat ID tujuan auto-backup"
+                    value={abTelegramChatId}
+                    onChange={(e) => setAbTelegramChatId(e.target.value)}
+                    inputMode="numeric"
+                    placeholder="mis. 123456789 atau -1001234567890"
+                    className={inputCls}
+                  />
+                </label>
+                {autoBackupQuery.data?.last_telegram_delivery_at && (
+                  <p className="text-sm font-medium text-success">
+                    {`Pengiriman Telegram terakhir berhasil: ${new Date(autoBackupQuery.data.last_telegram_delivery_at).toLocaleString('id-ID')}`}
+                  </p>
+                )}
+                {autoBackupQuery.data?.last_telegram_error && (
+                  <p className="text-sm font-medium text-danger">
+                    {`Error pengiriman Telegram terakhir: ${autoBackupQuery.data.last_telegram_error}`}
+                  </p>
+                )}
+                {abTelegramError && <p className="text-sm font-medium text-danger">{abTelegramError}</p>}
+              </div>
               <button
                 type="button"
-                onClick={() => autoBackupMutation.mutate()}
+                onClick={handleSaveAutoBackup}
                 disabled={autoBackupMutation.isPending}
                 className="rounded-full bg-primary px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
               >
@@ -485,7 +714,7 @@ export function SettingsPage() {
         <dl className="space-y-1 text-sm">
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Aplikasi</dt>
-            <dd className="font-medium">TeleCore v1.6.0</dd>
+            <dd className="font-medium">TeleCore v1.7.0</dd>
           </div>
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Backend</dt>
@@ -514,6 +743,91 @@ export function SettingsPage() {
         title="Hapus Backup"
         message={`Hapus backup "${deletingBackup?.name ?? deletingBackup?.filename ?? ''}" secara permanen?`}
         busy={deleteBackupMutation.isPending}
+      />
+
+      <Modal
+        open={sendingBackup !== null}
+        onClose={() => setSendingBackup(null)}
+        title="Kirim Backup ke Telegram"
+      >
+        {sendingBackup && (
+          <div className="space-y-3">
+            <p className="text-sm">
+              {`Backup: ${sendingBackup.name ?? sendingBackup.filename ?? `Backup ${String(sendingBackup.id)}`}`}
+            </p>
+            <p className="rounded-xl bg-amber-500/15 p-3 text-sm text-amber-700 dark:text-amber-400">
+              File backup terenkripsi passphrase tetap sensitif dan melewati server Telegram.
+              Passphrase tidak ikut terkirim — penerima tetap membutuhkan passphrase untuk restore.
+              Batas ukuran file Telegram: 50 MB.
+            </p>
+            {botsQuery.isLoading ? (
+              <LoadingSpinner label="Memuat daftar bot…" />
+            ) : (
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Bot pengirim</span>
+                <select
+                  aria-label="Bot pengirim backup"
+                  value={tgBotId}
+                  onChange={(e) => setTgBotId(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">Pilih bot…</option>
+                  {bots.map((bot) => (
+                    <option key={String(bot.id)} value={String(bot.id)}>
+                      {bot.name ?? bot.username ?? `Bot ${String(bot.id)}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Chat ID tujuan</span>
+              <input
+                aria-label="Chat ID tujuan backup"
+                value={tgChatId}
+                onChange={(e) => setTgChatId(e.target.value)}
+                inputMode="numeric"
+                placeholder="mis. 123456789 atau -1001234567890"
+                className={inputCls}
+              />
+            </label>
+            {tgError && <p className="text-sm font-medium text-danger">{tgError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSendingBackup(null)}
+                className="rounded-full px-4 py-2 text-sm font-semibold text-ink/70 dark:text-darktext/70"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSendToTelegram}
+                disabled={sendTelegramMutation.isPending}
+                className="flex items-center gap-1 rounded-full bg-primary px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" />
+                {sendTelegramMutation.isPending ? 'Mengirim…' : 'Kirim ke Telegram'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={confirmRestoreUpload}
+        onClose={() => setConfirmRestoreUpload(false)}
+        onConfirm={() => {
+          if (restoreFile) restoreUploadMutation.mutate()
+        }}
+        title="Restore dari file"
+        message={
+          restoreFile
+            ? `Pulihkan backup dari file "${restoreFile.name}"? Data saat ini diganti dengan isi backup setelah backend dimulai ulang. Backup pra-restore dibuat otomatis sebelum data diganti, sehingga data lama masih bisa dipulihkan dari daftar backup.`
+            : 'Pulihkan backup dari file? Data saat ini diganti dengan isi backup setelah backend dimulai ulang. Backup pra-restore dibuat otomatis sebelum data diganti.'
+        }
+        confirmLabel="Restore sekarang"
+        busy={restoreUploadMutation.isPending}
       />
     </div>
   )

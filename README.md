@@ -59,11 +59,29 @@ fitur berbayar di TeleCore.
 - **Live Logs** — halaman Logs: 200 baris log server terakhir, live via
   WebSocket (fallback polling 5 detik).
 - **Per-bot analytics** — breakdown statistik per bot + export CSV.
-- Versi: backend `1.6.0` (`/api/health`), aplikasi `TeleCore v1.6.0`.
+- Versi: backend `1.7.0` (`/api/health`), aplikasi `TeleCore v1.7.0`.
 - **v1.2.1** — perbaikan bug halaman My Bots blank putih: form AI di modal
   pengaturan bot dereferensi `configBot` yang masih null saat halaman
   di-render. Ditambah `ErrorBoundary` agar error render menampilkan layar
   error yang bisa dipulihkan, bukan layar putih.
+
+## Yang baru di v1.7.0 — Backup ke Telegram
+
+Semua fitur di bawah ini **gratis, tanpa paywall di mana pun**.
+
+- **Kirim backup ke Telegram.** Tiap backup `.enc` bisa dikirim sebagai
+  dokumen ke chat admin lewat bot pilihan. File di atas 50 MB ditolak
+  (batas upload bot Telegram). Passphrase tidak pernah ikut terkirim.
+- **Pengiriman auto-backup.** Hasil auto-backup terjadwal dapat dikirim
+  otomatis ke chat admin; status pengiriman terakhir (sukses/error)
+  tampil di Settings, dan kegagalan pengiriman tidak menghapus backup
+  lokal.
+- **Restore dari file.** File `.enc` dapat diunggah untuk dipulihkan:
+  backend memvalidasi passphrase + integritas database, membuat backup
+  pra-restore otomatis, lalu menerapkan restore saat backend restart.
+  Restore `.enc` memulihkan database apa adanya, jadi secret hanya
+  terbaca bila kunci enkripsi backend tujuan sama — untuk pindah
+  antar-mode gunakan Migrasi Data. Lihat [docs/BACKUP.md](docs/BACKUP.md).
 
 ## Yang baru di v1.6.0 — Migrasi data + supervisor backend lokal
 

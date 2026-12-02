@@ -99,6 +99,55 @@ export async function deleteBackup(id: string | number): Promise<void> {
   await apiRequest(`/api/backups/${id}`, { method: 'DELETE' })
 }
 
+// --- v1.7: Backup ke Telegram & restore dari file ---
+
+export interface SendBackupToTelegramResult {
+  sent: boolean
+  backup_id: string | number
+  filename: string
+  size_bytes: number
+  chat_id: number
+  message_id: number
+}
+
+/** Kirim file backup terenkripsi yang sudah ada ke chat Telegram lewat bot pilihan. */
+export async function sendBackupToTelegram(
+  id: string | number,
+  botId: string | number,
+  chatId: number,
+): Promise<SendBackupToTelegramResult> {
+  return apiRequest<SendBackupToTelegramResult>(`/api/backups/${id}/send-to-telegram`, {
+    method: 'POST',
+    body: { bot_id: botId, chat_id: chatId },
+  })
+}
+
+export interface RestoreBackupUploadResult {
+  restored: boolean
+  restart_required?: boolean
+  requires_restart?: boolean
+  pre_restore_backup_id?: string | number
+  message?: string
+}
+
+/**
+ * Restore dari file backup .enc unggahan (multipart file + passphrase).
+ * Backend membuat backup pra-restore; data hasil restore aktif setelah
+ * backend dimulai ulang.
+ */
+export async function restoreBackupUpload(
+  file: File,
+  passphrase: string,
+): Promise<RestoreBackupUploadResult> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('passphrase', passphrase)
+  return apiRequest<RestoreBackupUploadResult>('/api/backups/restore-upload', {
+    method: 'POST',
+    body: form,
+  })
+}
+
 // --- v1.2: Auto-backup terjadwal ---
 
 export async function fetchAutoBackupSettings(): Promise<AutoBackupSettings> {
