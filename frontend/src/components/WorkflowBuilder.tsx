@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react'
 import type { WorkflowAction } from '../types'
+import { KeyboardEditor } from './KeyboardEditor'
 import {
   ACTION_TYPES,
   CONDITION_FIELDS,
@@ -340,6 +341,21 @@ export function WorkflowBuilder({
                 />
               </label>
             )}
+            {state.trigger.triggerType === 'callback' && (
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">callback_data</span>
+                <input
+                  aria-label="callback_data"
+                  value={state.trigger.triggerValue}
+                  onChange={(e) => updateTrigger({ triggerValue: e.target.value })}
+                  placeholder="mis. menu_harga"
+                  className={inputCls}
+                />
+                <span className="mt-1 block text-xs text-ink/50 dark:text-darktext/50">
+                  Workflow berjalan saat tombol inline dengan callback_data ini ditekan.
+                </span>
+              </label>
+            )}
             {state.trigger.triggerType === 'message_received' && (
               <p className="text-sm text-ink/60 dark:text-darktext/60">
                 Workflow berjalan setiap pesan masuk. Tambahkan Condition bila hanya pesan tertentu yang
@@ -400,7 +416,11 @@ export function WorkflowBuilder({
                 value={selectedCondition.value}
                 onChange={(e) => updateCondition(selectedCondition.id, { value: e.target.value })}
                 placeholder={
-                  selectedCondition.field === 'text' ? 'mis. harga' : 'Nilai pembanding'
+                  selectedCondition.field === 'text'
+                    ? 'mis. harga'
+                    : selectedCondition.field === 'callback_data'
+                      ? 'mis. menu_harga'
+                      : 'Nilai pembanding'
                 }
                 className={inputCls}
               />
@@ -470,6 +490,14 @@ export function WorkflowBuilder({
                     className={inputCls}
                   />
                 </label>
+                {selectedAction.action.type === 'send_message' && (
+                  <KeyboardEditor
+                    key={`action-keyboard-${selectedAction.id}`}
+                    value={selectedAction.action.keyboard ?? null}
+                    onChange={(keyboard) => updateAction(selectedAction.id, { keyboard })}
+                    label="Keyboard balasan (opsional)"
+                  />
+                )}
               </>
             )}
 

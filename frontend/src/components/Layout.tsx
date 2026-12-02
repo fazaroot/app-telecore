@@ -194,7 +194,7 @@ export function Layout() {
                 ))}
               </div>
               <p className="mt-6 px-3 text-xs text-ink/50 dark:text-darktext/50">
-                TeleCore v1.8.0 — Telegram Bot Control Center
+                TeleCore v1.9.0 — Telegram Bot Control Center
               </p>
             </motion.nav>
           </>

@@ -71,6 +71,13 @@ pub async fn process_update(state: &AppState, bot_id: &str, update: &Update) {
         return;
     }
 
+    // v1.9: callback_query (klik tombol inline) ditangani sebelum
+    // ekstraksi message — update callback tidak punya message user.
+    if let Some(callback) = &update.callback_query {
+        handle_callback_query(state, bot_id, callback).await;
+        return;
+    }
+
     let Some(msg) = update
         .message
         .as_ref()
@@ -899,29 +906,34 @@ async fn moderate_group_message_legacy(
     .await;
 }
 
-/// Command kustom: cari command aktif, naikkan usage_count, kirim
-/// response_template sebagai auto-reply.
-async fn handle_command(state: &AppState, bot_id: &str, msg: &TelegramMessage, text: &str) {
-    let first_word = text.split_whitespace().next().unwrap_or("");
-    let mut name = first_word.trim_start_matches('/').to_string();
-    // Potong suffix @botusername (mis. /start@mybot).
-    if let Some(at) = name.find('@') {
-        name.truncate(at);
-    }
-    if name.is_empty() {
-        return;
-    }
-    let command = sqlx::query_as::<_, BotCommand>(
+/// Cari custom command aktif berdasarkan nama persis.
+async fn find_active_command(
+    state: &AppState,
+    bot_id: &str,
+    name: &str,
+) -> Option<BotCommand> {
+    sqlx::query_as::<_, BotCommand>(
         "SELECT * FROM bot_commands WHERE bot_id = ? AND name = ? AND is_enabled = 1",
     )
     .bind(bot_id)
-    .bind(&name)
+    .bind(name)
     .fetch_optional(&state.pool)
     .await
     .ok()
-    .flatten();
-    let Some(command) = command else { return };
+    .flatten()
+}
 
+/// Eksekusi bersama custom command (jalur pesan & callback): naikkan
+/// usage_count, render response_template dengan konteks pemanggil,
+/// kirim teks + keyboard command sebagai auto-reply.
+async fn execute_custom_command(
+    state: &AppState,
+    bot_id: &str,
+    command: &BotCommand,
+    chat_id: i64,
+    reply_to_message_id: Option<i64>,
+    render_context: &serde_json::Value,
+) {
     let _ = sqlx::query(
         "UPDATE bot_commands SET usage_count = usage_count + 1, updated_at = ? WHERE id = ?",
     )
@@ -933,20 +945,17 @@ async fn handle_command(state: &AppState, bot_id: &str, msg: &TelegramMessage, t
     if command.response_template.trim().is_empty() {
         return;
     }
-    let context = serde_json::json!({
-        "first_name": msg.from.as_ref().map(|u| u.first_name.clone()),
-        "username": msg.from.as_ref().and_then(|u| u.username.clone()),
-        "chat_id": msg.chat.id,
-        "text": text,
-    });
-    let reply = render_template(&command.response_template, &context);
+    let reply = render_template(&command.response_template, render_context);
     if let Ok(token) = get_bot_token(state, bot_id).await {
         let _ = state
             .telegram
             .send_message(&token, &SendMessageParams {
-                chat_id: msg.chat.id,
+                chat_id,
                 text: reply,
-                reply_to_message_id: Some(msg.message_id),
+                reply_markup: crate::bot::keyboard::parse_stored_keyboard(
+                    command.keyboard_json.as_deref(),
+                ),
+                reply_to_message_id,
                 ..Default::default()
             })
             .await;
@@ -957,10 +966,254 @@ async fn handle_command(state: &AppState, bot_id: &str, msg: &TelegramMessage, t
         "command_executed",
         Some("bot_command"),
         Some(&command.id),
-        serde_json::json!({"command": name, "chat_id": msg.chat.id}),
+        serde_json::json!({
+            "command": command.name,
+            "chat_id": chat_id,
+            "callback_data": render_context.get("callback_data").cloned().unwrap_or(serde_json::Value::Null),
+        }),
         "info",
     )
     .await;
+}
+
+/// Command kustom dari pesan teks: cari command aktif, lalu eksekusi
+/// bersama.
+async fn handle_command(state: &AppState, bot_id: &str, msg: &TelegramMessage, text: &str) {
+    let first_word = text.split_whitespace().next().unwrap_or("");
+    let mut name = first_word.trim_start_matches('/').to_string();
+    // Potong suffix @botusername (mis. /start@mybot).
+    if let Some(at) = name.find('@') {
+        name.truncate(at);
+    }
+    if name.is_empty() {
+        return;
+    }
+    let Some(command) = find_active_command(state, bot_id, &name).await else {
+        return;
+    };
+    let context = serde_json::json!({
+        "first_name": msg.from.as_ref().map(|u| u.first_name.clone()),
+        "username": msg.from.as_ref().and_then(|u| u.username.clone()),
+        "chat_id": msg.chat.id,
+        "user_id": msg.from.as_ref().map(|u| u.id),
+        "chat_type": msg.chat.chat_type,
+        "text": text,
+        "message_id": msg.message_id,
+    });
+    execute_custom_command(
+        state,
+        bot_id,
+        &command,
+        msg.chat.id,
+        Some(msg.message_id),
+        &context,
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// Callback query (v1.9): klik tombol inline
+// ---------------------------------------------------------------------------
+
+/// Callback query ter-parse aman dari JSON mentah Telegram.
+#[derive(Default)]
+struct ParsedCallback {
+    id: Option<String>,
+    user_id: Option<i64>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    username: Option<String>,
+    language_code: Option<String>,
+    is_bot: bool,
+    chat_id: Option<i64>,
+    chat_type: Option<String>,
+    chat_title: Option<String>,
+    chat_username: Option<String>,
+    message_id: Option<i64>,
+    message_text: Option<String>,
+    data: Option<String>,
+}
+
+fn parse_callback_query(callback: &serde_json::Value) -> ParsedCallback {
+    let mut parsed = ParsedCallback::default();
+    parsed.id = match callback.get("id") {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    if let Some(from) = callback.get("from") {
+        parsed.user_id = from.get("id").and_then(|v| v.as_i64());
+        parsed.is_bot = from
+            .get("is_bot")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        parsed.first_name = from
+            .get("first_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        parsed.last_name = from
+            .get("last_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        parsed.username = from
+            .get("username")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        parsed.language_code = from
+            .get("language_code")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+    }
+    if let Some(message) = callback.get("message") {
+        parsed.message_id = message.get("message_id").and_then(|v| v.as_i64());
+        parsed.message_text = message
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| message.get("caption").and_then(|v| v.as_str()))
+            .map(str::to_string);
+        if let Some(chat) = message.get("chat") {
+            parsed.chat_id = chat.get("id").and_then(|v| v.as_i64());
+            parsed.chat_type = chat
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            parsed.chat_title = chat
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            parsed.chat_username = chat
+                .get("username")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+        }
+    }
+    parsed.data = callback
+        .get("data")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    parsed
+}
+
+/// Tangani callback_query: upsert user/chat, jawab callback, catat
+/// activity, rute ke custom command (`cmd:<nama>` atau nama persis),
+/// lalu jalankan workflow trigger `callback`. Callback tanpa rute
+/// cocok bukan error.
+async fn handle_callback_query(state: &AppState, bot_id: &str, callback: &serde_json::Value) {
+    let parsed = parse_callback_query(callback);
+
+    // Loop guard: abaikan callback dari bot (termasuk bot sendiri).
+    if parsed.is_bot {
+        return;
+    }
+
+    let now = now_rfc3339();
+
+    // --- Upsert user dari callback (tanpa menaikkan message_count) ---
+    if let Some(user_id) = parsed.user_id {
+        let _ = sqlx::query(
+            "INSERT INTO bot_users (id, bot_id, telegram_user_id, username, first_name, last_name, \
+             language_code, is_bot, last_seen_at, message_count, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?) \
+             ON CONFLICT(bot_id, telegram_user_id) DO UPDATE SET \
+             username = excluded.username, first_name = excluded.first_name, \
+             last_name = excluded.last_name, language_code = excluded.language_code, \
+             last_seen_at = excluded.last_seen_at, updated_at = excluded.updated_at",
+        )
+        .bind(new_id())
+        .bind(bot_id)
+        .bind(user_id)
+        .bind(parsed.username.as_deref())
+        .bind(parsed.first_name.as_deref().unwrap_or(""))
+        .bind(parsed.last_name.as_deref())
+        .bind(parsed.language_code.as_deref())
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await;
+    }
+
+    // --- Upsert chat dari pesan callback bila tersedia ---
+    if let (Some(chat_id), Some(chat_type)) = (parsed.chat_id, parsed.chat_type.as_deref()) {
+        let _ = sqlx::query(
+            "INSERT INTO bot_chats (id, bot_id, chat_id, type, title, username, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(bot_id, chat_id) DO UPDATE SET \
+             title = excluded.title, username = excluded.username, updated_at = excluded.updated_at",
+        )
+        .bind(new_id())
+        .bind(bot_id)
+        .bind(chat_id)
+        .bind(chat_type)
+        .bind(parsed.chat_title.as_deref())
+        .bind(parsed.chat_username.as_deref())
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await;
+    }
+
+    // --- Jawab callback (hentikan loading tombol); kegagalan tidak
+    // menghentikan rute.
+    if let Some(callback_id) = parsed.id.as_deref() {
+        if let Ok(token) = get_bot_token(state, bot_id).await {
+            if let Err(e) = state.telegram.answer_callback_query(&token, callback_id).await {
+                tracing::warn!("answerCallbackQuery gagal: {e}");
+            }
+        }
+    }
+
+    log_activity(
+        state,
+        Some(bot_id),
+        "callback_received",
+        Some("callback_query"),
+        parsed.id.as_deref(),
+        serde_json::json!({
+            "callback_query_id": parsed.id,
+            "callback_data": parsed.data,
+            "chat_id": parsed.chat_id,
+            "user_id": parsed.user_id,
+            "message_id": parsed.message_id,
+        }),
+        "info",
+    )
+    .await;
+
+    // --- Konteks bersama command + workflow callback ---
+    let context = serde_json::json!({
+        "first_name": parsed.first_name,
+        "username": parsed.username,
+        "chat_id": parsed.chat_id,
+        "user_id": parsed.user_id,
+        "chat_type": parsed.chat_type,
+        "text": parsed.data.clone().unwrap_or_default(),
+        "callback_data": parsed.data,
+        "callback_query_id": parsed.id,
+        "message_id": parsed.message_id,
+        "message_text": parsed.message_text,
+    });
+
+    // --- Rute command: `cmd:<nama>` atau nama custom command persis ---
+    if let (Some(data), Some(chat_id)) = (parsed.data.as_deref(), parsed.chat_id) {
+        let candidate = data.strip_prefix("cmd:").unwrap_or(data).trim();
+        if !candidate.is_empty() {
+            if let Some(command) = find_active_command(state, bot_id, candidate).await {
+                execute_custom_command(
+                    state,
+                    bot_id,
+                    &command,
+                    chat_id,
+                    parsed.message_id,
+                    &context,
+                )
+                .await;
+            }
+        }
+    }
+
+    // --- Workflow trigger callback (fail-closed tanpa pencocokan) ---
+    run_workflows(state, bot_id, "callback", context).await;
 }
 
 #[cfg(test)]
@@ -1147,6 +1400,172 @@ mod tests {
         assert_eq!(mod_log_count(&state, -100125).await, 0);
         process_update(&state, "bot-1", &group_update(3, -100125, 777, "pesan tiga")).await;
         assert_eq!(mod_log_count(&state, -100125).await, 1);
+    }
+
+    async fn test_state_with_fake_telegram(
+    ) -> (AppState, std::sync::mpsc::Receiver<String>) {
+        use crate::bot::telegram::test_support::fake_telegram_server_with_handler;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let (base, rx) = fake_telegram_server_with_handler(|req: &str| {
+            if req.contains("answerCallbackQuery") {
+                r#"{"ok":true,"result":true}"#.to_string()
+            } else {
+                r#"{"ok":true,"result":{"message_id":99,"from":{"id":111111111,"is_bot":true,"first_name":"Test"},"chat":{"id":777,"type":"private"},"date":1793412000,"text":"ok"}}"#
+                    .to_string()
+            }
+        });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(":memory:")
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let config = crate::config::Config {
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            database_url: "sqlite::memory:".to_string(),
+            api_key: "test-key".to_string(),
+            rust_log: "info".to_string(),
+            data_dir: None,
+            encryption_key: None,
+        };
+        let crypto = std::sync::Arc::new(crate::security::Crypto::from_key_bytes([9u8; 32]));
+        let token = format!("111111111:{}", "FAKE".repeat(9));
+        let encrypted = crypto.encrypt(&token).unwrap();
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO bots (id, name, telegram_id, token_encrypted, token_masked, status, created_at, updated_at) \
+             VALUES ('bot-1', 'Bot Test', 111111111, ?, '****', 'connected', ?, ?)",
+        )
+        .bind(&encrypted)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let telegram = crate::bot::telegram::TelegramClient::with_base_url(base).unwrap();
+        (AppState::new(pool, config, crypto, telegram), rx)
+    }
+
+    fn callback_update(callback_id: &str, data: &str) -> Update {
+        serde_json::from_value(serde_json::json!({
+            "update_id": 500,
+            "callback_query": {
+                "id": callback_id,
+                "from": {"id": 777, "is_bot": false, "first_name": "Budi", "username": "budi"},
+                "message": {
+                    "message_id": 55,
+                    "from": {"id": 111111111, "is_bot": true, "first_name": "Test"},
+                    "chat": {"id": 777, "type": "private", "first_name": "Budi", "username": "budi"},
+                    "date": 1793412000,
+                    "text": "Menu utama"
+                },
+                "data": data
+            }
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn callback_cmd_runs_command_with_keyboard_and_answers() {
+        let (state, rx) = test_state_with_fake_telegram().await;
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO bot_commands (id, bot_id, name, description, response_template, aliases, permissions, keyboard_json, created_at, updated_at) \
+             VALUES ('cmd-menu', 'bot-1', 'menu', '', 'Halo {{first_name}}, ini menu ({{callback_data}})', '[]', '[]', ?, ?, ?)",
+        )
+        .bind(r#"{"inline_keyboard":[[{"text":"Tutup","callback_data":"menu:close"}]]}"#)
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        process_update(&state, "bot-1", &callback_update("cb-1", "cmd:menu")).await;
+
+        // usage_count naik.
+        let usage: i64 = sqlx::query_scalar(
+            "SELECT usage_count FROM bot_commands WHERE id = 'cmd-menu'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(usage, 1);
+        // Activity callback_received tercatat dengan konteks lengkap.
+        let details: String = sqlx::query_scalar(
+            "SELECT details FROM activity_logs WHERE action = 'callback_received' LIMIT 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert!(details.contains("cb-1"));
+        assert!(details.contains("cmd:menu"));
+        // User/chat ter-upsert dari callback.
+        let users: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bot_users WHERE bot_id = 'bot-1' AND telegram_user_id = 777",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(users, 1);
+        // Telegram menerima answerCallbackQuery + sendMessage dengan
+        // reply_markup keyboard command dan reply ke pesan callback.
+        let req1 = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let req2 = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let all = format!("{req1}{req2}");
+        assert!(all.contains("answerCallbackQuery"), "answer harus terpanggil: {all}");
+        assert!(all.contains("cb-1"));
+        assert!(all.contains("sendMessage"));
+        assert!(all.contains("reply_markup"));
+        assert!(all.contains("menu:close"));
+        assert!(all.contains("Halo Budi, ini menu (cmd:menu)"));
+        assert!(all.contains("55"), "reply_to pesan callback: {all}");
+    }
+
+    #[tokio::test]
+    async fn callback_without_route_is_not_an_error_and_bot_callback_ignored() {
+        let (state, rx) = test_state_with_fake_telegram().await;
+        // callback_data tanpa command/workflow cocok: tetap dijawab dan
+        // dicatat, tanpa error.
+        process_update(&state, "bot-1", &callback_update("cb-2", "tidak:ada")).await;
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM activity_logs WHERE action = 'callback_received'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(logged, 1);
+        let req = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(req.contains("answerCallbackQuery"));
+
+        // Callback dari bot diabaikan sepenuhnya (tanpa log baru).
+        let bot_update: Update = serde_json::from_value(serde_json::json!({
+            "update_id": 501,
+            "callback_query": {
+                "id": "cb-bot",
+                "from": {"id": 111111111, "is_bot": true, "first_name": "Test"},
+                "message": {
+                    "message_id": 56,
+                    "chat": {"id": 777, "type": "private"},
+                    "date": 1793412000,
+                    "text": "x"
+                },
+                "data": "cmd:menu"
+            }
+        }))
+        .unwrap();
+        process_update(&state, "bot-1", &bot_update).await;
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM activity_logs WHERE action = 'callback_received'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(logged, 1);
     }
 
     #[tokio::test]

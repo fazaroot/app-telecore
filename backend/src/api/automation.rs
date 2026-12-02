@@ -20,6 +20,7 @@ pub const TRIGGER_TYPES: &[&str] = &[
     "message_received",
     "scheduled",
     "user_joined_group",
+    "callback",
 ];
 
 pub const ACTION_TYPES: &[&str] = &[
@@ -108,11 +109,20 @@ fn required_text<'a>(
 /// save_note, delay) tetap valid dengan bentuk field yang sama seperti
 /// sebelumnya.
 pub fn validate_actions(actions: &serde_json::Value) -> AppResult<()> {
+    normalize_actions(actions).map(|_| ())
+}
+
+/// Validasi + normalisasi daftar aksi. Aksi `send_message` boleh membawa
+/// `keyboard` (alias `reply_markup`): divalidasi dan hasil normalisasi
+/// disimpan di field kanonis `keyboard` (alias dibuang). Keyboard pada
+/// aksi lain ditolak agar tidak diam-diam diabaikan.
+pub fn normalize_actions(actions: &serde_json::Value) -> AppResult<serde_json::Value> {
     let Some(items) = actions.as_array() else {
         return Err(AppError::Validation(
             "actions harus berupa array JSON".to_string(),
         ));
     };
+    let mut normalized = Vec::with_capacity(items.len());
     for (idx, action) in items.iter().enumerate() {
         if !action.is_object() {
             return Err(AppError::Validation(format!(
@@ -182,8 +192,46 @@ pub fn validate_actions(actions: &serde_json::Value) -> AppResult<()> {
             }
             _ => unreachable!("action_type sudah divalidasi terhadap ACTION_TYPES"),
         }
+        // Keyboard: hanya aksi send_message yang mendukungnya.
+        let mut action_out = action.clone();
+        let keyboard_raw = action
+            .get("keyboard")
+            .filter(|v| !v.is_null())
+            .or_else(|| action.get("reply_markup").filter(|v| !v.is_null()));
+        if let Some(raw) = keyboard_raw {
+            if action_type != "send_message" {
+                return Err(AppError::Validation(format!(
+                    "actions[{idx}]: keyboard hanya didukung aksi send_message"
+                )));
+            }
+            let normalized_keyboard = crate::bot::keyboard::normalize_keyboard(raw)?;
+            if let Some(obj) = action_out.as_object_mut() {
+                obj.remove("reply_markup");
+                obj.insert("keyboard".to_string(), normalized_keyboard);
+            }
+        } else if let Some(obj) = action_out.as_object_mut() {
+            // keyboard/reply_markup null = tanpa keyboard; bersihkan
+            // agar yang tersimpan kanonis.
+            obj.remove("keyboard");
+            obj.remove("reply_markup");
+        }
+        normalized.push(action_out);
     }
-    Ok(())
+    Ok(serde_json::Value::Array(normalized))
+}
+
+/// Validasi workflow trigger `callback` (pencocokan callback_data
+/// equals wajib ada). Trigger lain tidak kena validasi ini.
+fn validate_callback_workflow(
+    trigger_type: &str,
+    trigger_config: &serde_json::Value,
+    conditions: &serde_json::Value,
+) -> AppResult<()> {
+    if trigger_type != "callback" {
+        return Ok(());
+    }
+    crate::automation::engine::validate_callback_matcher(trigger_config, conditions)
+        .map_err(AppError::Validation)
 }
 
 async fn fetch_workflow(state: &AppState, id: &str) -> AppResult<AutomationWorkflow> {
@@ -259,8 +307,10 @@ pub async fn create_workflow(
             req.bot_id
         )));
     }
-    let actions = req.actions.clone().unwrap_or(json!([]));
-    validate_actions(&actions)?;
+    let actions = normalize_actions(&req.actions.clone().unwrap_or(json!([])))?;
+    let trigger_config = req.trigger_config.clone().unwrap_or(json!({}));
+    let conditions = req.conditions.clone().unwrap_or(json!([]));
+    validate_callback_workflow(&req.trigger_type, &trigger_config, &conditions)?;
     let now = now_rfc3339();
     let id = new_id();
     sqlx::query(
@@ -272,8 +322,8 @@ pub async fn create_workflow(
     .bind(req.name.trim())
     .bind(req.description.as_deref())
     .bind(&req.trigger_type)
-    .bind(req.trigger_config.unwrap_or(json!({})).to_string())
-    .bind(req.conditions.unwrap_or(json!([])).to_string())
+    .bind(trigger_config.to_string())
+    .bind(conditions.to_string())
     .bind(actions.to_string())
     .bind(&now)
     .bind(&now)
@@ -317,11 +367,18 @@ pub async fn update_workflow(
         wf.conditions = c.to_string();
     }
     if let Some(a) = req.actions {
-        validate_actions(&a)?;
-        wf.actions = a.to_string();
+        wf.actions = normalize_actions(&a)?.to_string();
     }
     if let Some(e) = req.is_enabled {
         wf.is_enabled = if e { 1 } else { 0 };
+    }
+    // Validasi callback memakai nilai efektif sesudah merge update.
+    {
+        let trigger_config: serde_json::Value =
+            serde_json::from_str(&wf.trigger_config).unwrap_or(json!({}));
+        let conditions: serde_json::Value =
+            serde_json::from_str(&wf.conditions).unwrap_or(json!([]));
+        validate_callback_workflow(&wf.trigger_type, &trigger_config, &conditions)?;
     }
     wf.updated_at = now_rfc3339();
     sqlx::query(
@@ -466,6 +523,69 @@ mod tests {
         assert!(validate_actions(&json!([{"type": "add_label"}])).is_err());
         assert!(validate_actions(&json!([{"type": "send_template", "template_id": ""}])).is_err());
         assert!(validate_actions(&json!([{"type": "send_message", "text": "x", "delay_seconds": "lama"}])).is_err());
+    }
+
+    #[test]
+    fn normalize_actions_normalizes_send_message_keyboard_and_alias() {
+        // url + callback_data: hasil tersimpan url saja, field kanonis
+        // `keyboard` (alias reply_markup dibuang).
+        let out = normalize_actions(&json!([{
+            "type": "send_message",
+            "text": "Pilih",
+            "reply_markup": {"inline_keyboard": [[{"text": "Situs", "url": "https://example.com", "callback_data": "x"}]]}
+        }]))
+        .unwrap();
+        let action = &out[0];
+        assert!(action.get("reply_markup").is_none());
+        assert_eq!(action["keyboard"]["inline_keyboard"][0][0]["url"], "https://example.com");
+        assert!(action["keyboard"]["inline_keyboard"][0][0].get("callback_data").is_none());
+        // Keyboard invalid ditolak; keyboard pada aksi lain ditolak.
+        assert!(normalize_actions(&json!([{
+            "type": "send_message", "text": "x",
+            "keyboard": {"inline_keyboard": [[{"text": "", "callback_data": "x"}]]}
+        }]))
+        .is_err());
+        assert!(normalize_actions(&json!([{
+            "type": "add_label", "label": "VIP",
+            "keyboard": {"keyboard": [["A"]]}
+        }]))
+        .is_err());
+        // keyboard null = tanpa keyboard, dibersihkan dari hasil.
+        let out = normalize_actions(&json!([{
+            "type": "send_message", "text": "x", "keyboard": null
+        }]))
+        .unwrap();
+        assert!(out[0].get("keyboard").is_none());
+    }
+
+    #[test]
+    fn callback_workflow_requires_valid_callback_data_matcher() {
+        // Lewat trigger_config.
+        assert!(validate_callback_workflow(
+            "callback",
+            &json!({"callback_data": "menu:open"}),
+            &json!([])
+        )
+        .is_ok());
+        // Lewat condition equals.
+        assert!(validate_callback_workflow(
+            "callback",
+            &json!({}),
+            &json!([{"field": "callback_data", "operator": "equals", "value": "menu:open"}])
+        )
+        .is_ok());
+        // Tanpa pencocokan -> ditolak.
+        assert!(validate_callback_workflow("callback", &json!({}), &json!([])).is_err());
+        // callback_data >64 byte -> ditolak.
+        assert!(validate_callback_workflow(
+            "callback",
+            &json!({"callback_data": "x".repeat(65)}),
+            &json!([])
+        )
+        .is_err());
+        // Trigger lain tidak kena validasi callback.
+        assert!(validate_callback_workflow("keyword", &json!({}), &json!([])).is_ok());
+        assert!(validate_trigger("callback").is_ok());
     }
 
     #[test]

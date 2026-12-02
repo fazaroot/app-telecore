@@ -59,11 +59,31 @@ fitur berbayar di TeleCore.
 - **Live Logs** — halaman Logs: 200 baris log server terakhir, live via
   WebSocket (fallback polling 5 detik).
 - **Per-bot analytics** — breakdown statistik per bot + export CSV.
-- Versi: backend `1.8.0` (`/api/health`), aplikasi `TeleCore v1.8.0`.
+- Versi: backend `1.9.0` (`/api/health`), aplikasi `TeleCore v1.9.0`.
 - **v1.2.1** — perbaikan bug halaman My Bots blank putih: form AI di modal
   pengaturan bot dereferensi `configBot` yang masih null saat halaman
   di-render. Ditambah `ErrorBoundary` agar error render menampilkan layar
   error yang bisa dipulihkan, bukan layar putih.
+
+## Yang baru di v1.9.0 — Tombol command/automation + callback
+
+Semua fitur di bawah ini **gratis, tanpa paywall di mana pun**.
+
+- **Keyboard pada custom command.** Balasan command (mis. `/start`) kini
+  dapat membawa inline keyboard atau reply keyboard. Form command
+  menyediakan builder tombol dan mode JSON mentah; API menerima field
+  `keyboard` (objek `reply_markup` atau `null` untuk menghapus).
+- **Keyboard pada automation.** Aksi `send_message` dapat membawa
+  keyboard yang sama. Tombol inline ber-URL membuka tautan; tombol
+  callback menjalankan rute callback di bawah.
+- **Penanganan klik callback.** Setiap klik dijawab dengan
+  `answerCallbackQuery` dan dicatat di activity log. `callback_data`
+  berbentuk `cmd:<nama>` (atau persis nama command aktif) menjalankan
+  custom command itu di chat asal klik. Trigger automation baru
+  `callback` menjalankan workflow yang `callback_data`-nya cocok persis.
+- **Aturan keyboard.** Teks tombol wajib terisi; tombol inline tepat satu
+  dari `url` (http/https) atau `callback_data` (1–64 byte) — bila
+  keduanya diisi, URL menang. Lihat [docs/AUTOMATION.md](docs/AUTOMATION.md).
 
 ## Yang baru di v1.8.0 — AI Knowledge Base + Actions
 

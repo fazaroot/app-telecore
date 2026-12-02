@@ -77,6 +77,8 @@ export interface Command {
   permissions?: string[]
   usage_count?: number
   is_enabled?: boolean
+  /** v1.9: keyboard balasan command (objek Telegram reply markup atau null). */
+  keyboard?: unknown
   created_at?: string
   updated_at?: string
 }
@@ -267,6 +269,8 @@ export interface WorkflowAction {
   /** Aksi `notify_admin`: chat ID admin tujuan (opsional). */
   admin_chat_id?: number | string
   chat_id?: number | string
+  /** v1.9: keyboard untuk aksi send_message (objek Telegram reply markup). */
+  keyboard?: unknown
   [key: string]: unknown
 }
 

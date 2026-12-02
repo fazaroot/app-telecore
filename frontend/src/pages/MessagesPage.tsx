@@ -25,6 +25,8 @@ import { useLocalTemplates } from '../hooks/useLocalTemplates'
 import { Badge, Card, EmptyState, ErrorState, LoadingSpinner, PageHeader } from '../components/ui'
 import { ConfirmDialog, Modal } from '../components/Modal'
 import { MessageComposer, type ComposerValue } from '../components/MessageComposer'
+import { KeyboardEditor } from '../components/KeyboardEditor'
+import { hasKeyboard, normalizeKeyboardPayload } from '../utils/keyboard'
 import type { Command } from '../types'
 
 const inputCls =
@@ -49,6 +51,8 @@ export function MessagesPage() {
   const [cmdName, setCmdName] = useState('')
   const [cmdDescription, setCmdDescription] = useState('')
   const [cmdResponse, setCmdResponse] = useState('')
+  const [cmdKeyboard, setCmdKeyboard] = useState<unknown>(null)
+  const [cmdKeyboardErrors, setCmdKeyboardErrors] = useState<string[]>([])
   const [cmdTestChatId, setCmdTestChatId] = useState('')
 
   // Broadcast (v1.1)
@@ -176,12 +180,13 @@ export function MessagesPage() {
   })
 
   const saveCommandMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (keyboard: Record<string, unknown> | null) => {
       const payload = {
         bot_id: cmdBotId || undefined,
         name: cmdName.trim(),
         description: cmdDescription.trim(),
         response_template: cmdResponse.trim(),
+        keyboard,
       }
       return editingCommand ? updateCommand(editingCommand.id, payload) : createCommand(payload)
     },
@@ -189,10 +194,21 @@ export function MessagesPage() {
       pushToast(editingCommand ? 'Command diperbarui.' : 'Command dibuat.', 'success')
       setShowCommandForm(false)
       setEditingCommand(null)
+      setCmdKeyboardErrors([])
       void queryClient.invalidateQueries({ queryKey: ['commands'] })
     },
     onError: (e: Error) => pushToast(e.message, 'error'),
   })
+
+  const handleSaveCommand = () => {
+    const keyboardResult = normalizeKeyboardPayload(cmdKeyboard)
+    if (!keyboardResult.ok) {
+      setCmdKeyboardErrors(keyboardResult.errors)
+      return
+    }
+    setCmdKeyboardErrors([])
+    saveCommandMutation.mutate(keyboardResult.payload)
+  }
 
   const deleteCommandMutation = useMutation({
     mutationFn: (id: string | number) => deleteCommand(id),
@@ -216,6 +232,8 @@ export function MessagesPage() {
     setCmdName(cmd?.command ?? cmd?.name ?? '')
     setCmdDescription(cmd?.description ?? '')
     setCmdResponse(cmd?.response ?? cmd?.response_template ?? '')
+    setCmdKeyboard(cmd?.keyboard ?? null)
+    setCmdKeyboardErrors([])
     setShowCommandForm(true)
   }
 
@@ -678,6 +696,9 @@ export function MessagesPage() {
                         Balasan: {c.response ?? c.response_template}
                       </p>
                     )}
+                    {hasKeyboard(c.keyboard) && (
+                      <p className="mt-1 text-xs font-semibold text-primary">Keyboard aktif</p>
+                    )}
                   </div>
                   <Badge tone={c.is_enabled === false ? 'default' : 'success'}>
                     {c.is_enabled === false ? 'Nonaktif' : 'Aktif'}
@@ -744,10 +765,31 @@ export function MessagesPage() {
             <span className="mb-1 block font-medium">Balasan otomatis</span>
             <textarea value={cmdResponse} onChange={(e) => setCmdResponse(e.target.value)} rows={3} placeholder="Teks balasan bot" className={inputCls} />
           </label>
+          <KeyboardEditor
+            key={editingCommand !== null ? `command-${editingCommand.id}` : 'command-new'}
+            value={cmdKeyboard}
+            onChange={(keyboard) => {
+              setCmdKeyboard(keyboard)
+              setCmdKeyboardErrors([])
+            }}
+            label="Keyboard balasan (opsional)"
+          />
+          {cmdKeyboardErrors.length > 0 && (
+            <div className="rounded-xl bg-danger/10 p-3 text-sm text-danger" role="alert">
+              <p className="font-semibold">Perbaiki keyboard sebelum menyimpan:</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {cmdKeyboardErrors.map((error) => (
+                  <li key={error} className="break-words [overflow-wrap:anywhere]">
+                    {error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <button
             type="button"
             disabled={!cmdBotId || !cmdName.trim() || saveCommandMutation.isPending}
-            onClick={() => saveCommandMutation.mutate()}
+            onClick={handleSaveCommand}
             className="w-full rounded-full bg-primary py-2.5 text-sm font-bold text-white disabled:opacity-50"
           >
             {saveCommandMutation.isPending ? 'Menyimpan…' : 'Simpan Command'}

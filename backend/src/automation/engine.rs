@@ -1,7 +1,7 @@
 //! Automation engine.
 //!
 //! Trigger: new_user, keyword, command, message_received, scheduled,
-//! user_joined_group.
+//! user_joined_group, callback.
 //! Condition (JSON): `{ "logic": "AND"|"OR", "rules": [{ "field", "operator",
 //! "value" }] }` atau array rules langsung (dianggap AND).
 //! Operator: eq/equals, ne/not_equals, contains, not_contains, starts_with,
@@ -154,6 +154,128 @@ fn compare_numbers(
 }
 
 // ---------------------------------------------------------------------------
+// Pencocokan trigger callback (v1.9)
+// ---------------------------------------------------------------------------
+
+/// Ambil daftar rule kondisi dari JSON (bentuk array langsung atau
+/// `{logic, rules}`). Rule tanpa field/operator/value dilewati.
+fn condition_rule_values(conditions: &serde_json::Value) -> Vec<serde_json::Value> {
+    if let Some(rules) = conditions.as_array() {
+        return rules.clone();
+    }
+    if let Some(rules) = conditions.get("rules").and_then(|r| r.as_array()) {
+        return rules.clone();
+    }
+    Vec::new()
+}
+
+/// Nilai `callback_data` dari condition rule `field=callback_data`
+/// dengan operator `equals`/`eq` yang valid (string 1–64 byte).
+pub fn callback_equals_values(conditions: &serde_json::Value) -> Vec<String> {
+    condition_rule_values(conditions)
+        .iter()
+        .filter_map(|rule| {
+            if rule.get("field").and_then(|f| f.as_str()) != Some("callback_data") {
+                return None;
+            }
+            let operator = rule
+                .get("operator")
+                .and_then(|o| o.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if operator != "eq" && operator != "equals" {
+                return None;
+            }
+            let value = rule.get("value").and_then(|v| v.as_str())?;
+            if crate::bot::keyboard::is_valid_callback_data(value) {
+                Some(value.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// `callback_data` dari trigger_config bila ada dan bukan null.
+/// `Some(Err)` berarti field ada tetapi tidak valid (bukan string
+/// 1–64 byte) — workflow callback seperti itu harus ditolak saat
+/// create/update dan tidak pernah cocok saat eksekusi (fail-closed).
+fn trigger_config_callback_data(
+    trigger_config: &serde_json::Value,
+) -> Option<Result<String, String>> {
+    let value = trigger_config.get("callback_data")?;
+    if value.is_null() {
+        return None;
+    }
+    match value.as_str() {
+        Some(s) if crate::bot::keyboard::is_valid_callback_data(s) => {
+            Some(Ok(s.to_string()))
+        }
+        _ => Some(Err(
+            "trigger callback: trigger_config.callback_data harus berupa string 1–64 byte"
+                .to_string(),
+        )),
+    }
+}
+
+/// Validasi workflow trigger `callback`: wajib punya pencocokan
+/// callback_data equals yang valid, baik lewat
+/// `trigger_config.callback_data` maupun condition rule
+/// `field=callback_data` operator `equals`/`eq`.
+pub fn validate_callback_matcher(
+    trigger_config: &serde_json::Value,
+    conditions: &serde_json::Value,
+) -> Result<(), String> {
+    match trigger_config_callback_data(trigger_config) {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(e),
+        None => {
+            if callback_equals_values(conditions).is_empty() {
+                Err(
+                    "trigger callback membutuhkan pencocokan callback_data equals yang valid \
+                     (trigger_config.callback_data atau condition field=callback_data operator equals, 1–64 byte)"
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Apakah konteks callback cocok dengan workflow trigger `callback`.
+///
+/// - Bila `trigger_config.callback_data` ada: konteks harus sama persis.
+/// - Bila tidak ada: condition `callback_data equals` yang menentukan
+///   (konteks harus sama dengan salah satu nilai equals yang valid).
+/// - Tanpa pencocokan valid → `false` (fail-closed).
+///
+/// Kondisi generik lain tetap dievaluasi terpisah oleh
+/// [`evaluate_conditions`].
+pub fn callback_context_matches(
+    trigger_config_json: &str,
+    conditions_json: &str,
+    context: &serde_json::Value,
+) -> bool {
+    let Some(context_data) = context.get("callback_data").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let trigger_config: serde_json::Value =
+        serde_json::from_str(trigger_config_json).unwrap_or(serde_json::json!({}));
+    match trigger_config_callback_data(&trigger_config) {
+        Some(Ok(expected)) => context_data == expected,
+        Some(Err(_)) => false,
+        None => {
+            let conditions: serde_json::Value =
+                serde_json::from_str(conditions_json).unwrap_or(serde_json::json!([]));
+            callback_equals_values(&conditions)
+                .iter()
+                .any(|v| v == context_data)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Eksekusi workflow
 // ---------------------------------------------------------------------------
 
@@ -231,6 +353,15 @@ async fn run_single_workflow(
                 }
             }
         }
+    }
+
+    // Trigger callback: pencocokan callback_data menentukan (fail-closed
+    // tanpa pencocokan valid); kondisi generik lain tetap dievaluasi
+    // sesudahnya.
+    if workflow.trigger_type == "callback"
+        && !callback_context_matches(&workflow.trigger_config, &workflow.conditions, context)
+    {
+        return;
     }
 
     // Evaluasi kondisi.
@@ -405,6 +536,16 @@ async fn execute_action(
                 .unwrap_or("")
                 .to_string();
             let text = render_template(&text, context);
+            // Keyboard opsional (field `keyboard`, alias `reply_markup`):
+            // dinormalisasi ulang saat eksekusi agar payload terkirim
+            // selalu ternormalisasi, termasuk aksi lama di DB.
+            let reply_markup = crate::bot::keyboard::normalize_optional_keyboard(
+                action
+                    .get("keyboard")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| action.get("reply_markup")),
+            )
+            .map_err(|e| e.to_string())?;
             let token = get_bot_token(state, &workflow.bot_id)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -415,6 +556,7 @@ async fn execute_action(
                     &SendMessageParams {
                         chat_id,
                         text,
+                        reply_markup,
                         ..Default::default()
                     },
                 )
@@ -769,12 +911,26 @@ mod tests {
         conditions: serde_json::Value,
         actions: serde_json::Value,
     ) {
+        seed_workflow_trigger(state, id, "message_received", json!({}), conditions, actions)
+            .await;
+    }
+
+    async fn seed_workflow_trigger(
+        state: &AppState,
+        id: &str,
+        trigger_type: &str,
+        trigger_config: serde_json::Value,
+        conditions: serde_json::Value,
+        actions: serde_json::Value,
+    ) {
         let now = now_rfc3339();
         sqlx::query(
             "INSERT INTO automation_workflows (id, bot_id, name, trigger_type, trigger_config, conditions, actions, created_at, updated_at) \
-             VALUES (?, 'bot-1', 'Workflow Test', 'message_received', '{}', ?, ?, ?, ?)",
+             VALUES (?, 'bot-1', 'Workflow Test', ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
+        .bind(trigger_type)
+        .bind(trigger_config.to_string())
         .bind(conditions.to_string())
         .bind(actions.to_string())
         .bind(&now)
@@ -782,6 +938,16 @@ mod tests {
         .execute(&state.pool)
         .await
         .unwrap();
+    }
+
+    async fn execution_count(state: &AppState, workflow_id: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM automation_executions WHERE workflow_id = ?",
+        )
+        .bind(workflow_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -907,5 +1073,132 @@ mod tests {
         let all = format!("{req1}{req2}");
         assert!(all.contains("777"));
         assert!(all.contains("999"));
+    }
+
+    #[tokio::test]
+    async fn callback_trigger_runs_only_on_matching_callback_data() {
+        let (state, rx) = test_state().await;
+        // Pencocokan lewat trigger_config.callback_data; aksi send_message
+        // membawa keyboard yang harus terkirim sebagai reply_markup.
+        seed_workflow_trigger(
+            &state,
+            "wf-cb-config",
+            "callback",
+            json!({"callback_data": "menu:open"}),
+            json!([]),
+            json!([{
+                "type": "send_message",
+                "text": "Menu untuk {{first_name}}",
+                "keyboard": {"inline_keyboard": [[{"text": "Tutup", "callback_data": "menu:close"}]]}
+            }]),
+        )
+        .await;
+        // Pencocokan lewat condition callback_data equals (tanpa config).
+        seed_workflow_trigger(
+            &state,
+            "wf-cb-condition",
+            "callback",
+            json!({}),
+            json!([{"field": "callback_data", "operator": "equals", "value": "menu:open"}]),
+            json!([{"type": "save_activity", "text": "Callback menu dibuka"}]),
+        )
+        .await;
+        // Workflow callback tanpa pencocokan valid: fail-closed.
+        seed_workflow_trigger(
+            &state,
+            "wf-cb-nomatch",
+            "callback",
+            json!({}),
+            json!([]),
+            json!([{"type": "send_message", "text": "Tidak boleh terkirim"}]),
+        )
+        .await;
+
+        // Callback tidak cocok: tidak ada workflow yang berjalan.
+        run_workflows(
+            &state,
+            "bot-1",
+            "callback",
+            json!({"callback_data": "menu:lain", "chat_id": 777, "user_id": 777, "first_name": "Budi"}),
+        )
+        .await;
+        assert_eq!(execution_count(&state, "wf-cb-config").await, 0);
+        assert_eq!(execution_count(&state, "wf-cb-condition").await, 0);
+        assert_eq!(execution_count(&state, "wf-cb-nomatch").await, 0);
+
+        // Callback cocok: dua workflow pencocokan berjalan, yang tanpa
+        // pencocokan tetap diam.
+        run_workflows(
+            &state,
+            "bot-1",
+            "callback",
+            json!({"callback_data": "menu:open", "chat_id": 777, "user_id": 777, "first_name": "Budi"}),
+        )
+        .await;
+        assert_eq!(execution_count(&state, "wf-cb-config").await, 1);
+        assert_eq!(execution_count(&state, "wf-cb-condition").await, 1);
+        assert_eq!(execution_count(&state, "wf-cb-nomatch").await, 0);
+        let (status,): (String,) = sqlx::query_as(
+            "SELECT status FROM automation_executions WHERE workflow_id = 'wf-cb-config' LIMIT 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "success");
+        // Pesan terkirim membawa reply_markup dari keyboard aksi.
+        let req = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(req.contains("sendMessage"));
+        assert!(req.contains("reply_markup"));
+        assert!(req.contains("menu:close"));
+        assert!(req.contains("Menu untuk Budi"));
+    }
+
+    #[test]
+    fn callback_matcher_validation_and_context_matching() {
+        // Config valid.
+        assert!(validate_callback_matcher(&json!({"callback_data": "a:b"}), &json!([])).is_ok());
+        // Condition equals valid (eq maupun equals).
+        assert!(validate_callback_matcher(
+            &json!({}),
+            &json!([{"field": "callback_data", "operator": "eq", "value": "a:b"}])
+        )
+        .is_ok());
+        // Tanpa pencocokan -> ditolak.
+        assert!(validate_callback_matcher(&json!({}), &json!([])).is_err());
+        // callback_data config tidak valid -> ditolak.
+        assert!(validate_callback_matcher(&json!({"callback_data": ""}), &json!([])).is_err());
+        assert!(validate_callback_matcher(
+            &json!({"callback_data": "x".repeat(65)}),
+            &json!([])
+        )
+        .is_err());
+        // Condition bukan equals tidak dihitung sebagai pencocokan.
+        assert!(validate_callback_matcher(
+            &json!({}),
+            &json!([{"field": "callback_data", "operator": "contains", "value": "a"}])
+        )
+        .is_err());
+
+        // Konteks: config menentukan bila ada.
+        let ctx = json!({"callback_data": "menu:open"});
+        assert!(callback_context_matches(
+            r#"{"callback_data":"menu:open"}"#,
+            "[]",
+            &ctx
+        ));
+        assert!(!callback_context_matches(
+            r#"{"callback_data":"menu:close"}"#,
+            "[]",
+            &ctx
+        ));
+        // Tanpa config: condition equals menentukan; tanpa pencocokan
+        // valid -> fail-closed.
+        assert!(callback_context_matches(
+            "{}",
+            r#"[{"field":"callback_data","operator":"equals","value":"menu:open"}]"#,
+            &ctx
+        ));
+        assert!(!callback_context_matches("{}", "[]", &ctx));
+        assert!(!callback_context_matches("{}", "[]", &json!({})));
     }
 }

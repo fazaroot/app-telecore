@@ -65,6 +65,22 @@ where
     }
 }
 
+/// Serialisasi kolom JSON-TEXT opsional sebagai nilai JSON asli atau
+/// `null` (bukan string). String yang bukan JSON valid menjadi `null`
+/// agar API tidak pernah mengeluarkan keyboard berbentuk string.
+pub fn ser_opt_json_str<S>(value: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match value {
+        None => serializer.serialize_none(),
+        Some(s) => match serde_json::from_str::<serde_json::Value>(s) {
+            Ok(parsed) => parsed.serialize(serializer),
+            Err(_) => serializer.serialize_none(),
+        },
+    }
+}
+
 /// Serialisasi flag INTEGER 0/1 sebagai boolean.
 pub fn ser_i64_bool<S>(value: &i64, serializer: S) -> Result<S::Ok, S::Error>
 where
@@ -222,6 +238,17 @@ pub struct BotCommand {
     pub aliases: String, // JSON array string
     #[serde(serialize_with = "ser_json_str")]
     pub permissions: String, // JSON array string
+    /// v1.9: keyboard command (JSON ternormalisasi, TEXT di DB).
+    /// API mengeksposnya sebagai field `keyboard` berupa objek JSON
+    /// atau `null`, bukan string dan bukan nama kolom mentah.
+    #[serde(
+        rename = "keyboard",
+        serialize_with = "ser_opt_json_str",
+        default,
+        skip_deserializing
+    )]
+    #[sqlx(default)]
+    pub keyboard_json: Option<String>,
     #[serde(serialize_with = "ser_i64_bool")]
     pub is_enabled: i64,
     pub usage_count: i64,
@@ -736,6 +763,38 @@ mod tests {
         assert!(v["conditions"].is_array());
         assert_eq!(v["actions"][0]["type"], "send_message");
         assert_eq!(v["is_enabled"], false);
+    }
+
+    #[test]
+    fn bot_command_keyboard_serializes_as_object_or_null() {
+        let mut cmd = BotCommand {
+            id: "c1".to_string(),
+            bot_id: "b1".to_string(),
+            name: "menu".to_string(),
+            description: "".to_string(),
+            response_template: "Pilih:".to_string(),
+            aliases: "[]".to_string(),
+            permissions: "[]".to_string(),
+            keyboard_json: Some(
+                r#"{"inline_keyboard":[[{"text":"Buka","callback_data":"cmd:menu"}]]}"#
+                    .to_string(),
+            ),
+            is_enabled: 1,
+            usage_count: 0,
+            created_at: "2026-11-25T00:00:00Z".to_string(),
+            updated_at: "2026-11-25T00:00:00Z".to_string(),
+        };
+        let v: serde_json::Value = serde_json::to_value(&cmd).unwrap();
+        // Field API bernama `keyboard`, berupa objek JSON (bukan string,
+        // bukan nama kolom `keyboard_json`).
+        assert!(v.get("keyboard_json").is_none());
+        assert_eq!(
+            v["keyboard"]["inline_keyboard"][0][0]["callback_data"],
+            "cmd:menu"
+        );
+        cmd.keyboard_json = None;
+        let v: serde_json::Value = serde_json::to_value(&cmd).unwrap();
+        assert!(v["keyboard"].is_null());
     }
 
     #[test]

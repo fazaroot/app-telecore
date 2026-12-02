@@ -1,5 +1,6 @@
 //! Integrasi Telegram: client Bot API + long polling per bot.
 
+pub mod keyboard;
 pub mod polling;
 pub mod telegram;
 

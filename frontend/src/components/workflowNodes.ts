@@ -1,4 +1,5 @@
 import type { Workflow, WorkflowAction, WorkflowCondition, WorkflowConditions } from '../types'
+import { normalizeKeyboardPayload, validateCallbackData } from '../utils/keyboard'
 
 /**
  * Model node Visual Automation Builder + pemetaan murni node <-> payload API.
@@ -27,6 +28,7 @@ export const TRIGGER_TYPES = [
   { value: 'message_received', label: 'Pesan masuk' },
   { value: 'keyword', label: 'Kata kunci cocok' },
   { value: 'command', label: 'Command diterima' },
+  { value: 'callback', label: 'Callback' },
   { value: 'new_user', label: 'Pengguna baru' },
   { value: 'user_joined_group', label: 'Pengguna bergabung ke grup' },
   { value: 'scheduled', label: 'Jadwal (scheduled)' },
@@ -44,6 +46,7 @@ export const ACTION_TYPES = [
 
 export const CONDITION_FIELDS = [
   { value: 'text', label: 'Isi pesan' },
+  { value: 'callback_data', label: 'Callback data' },
   { value: 'chat_type', label: 'Tipe chat' },
   { value: 'chat_id', label: 'Chat ID' },
   { value: 'user_id', label: 'User ID' },
@@ -203,7 +206,11 @@ export function workflowToNodes(workflow?: Workflow | null): BuilderState {
       ? (keywords[0] ?? '')
       : triggerType === 'command'
         ? String(rawConfig.command ?? '')
-        : String(rawConfig.value ?? '')
+        : triggerType === 'callback'
+          ? typeof rawConfig.callback_data === 'string'
+            ? rawConfig.callback_data
+            : ''
+          : String(rawConfig.value ?? '')
 
   const { rules, logic } = parseConditions(workflow.conditions)
 
@@ -252,6 +259,19 @@ function actionNodeToPayload(action: WorkflowAction): WorkflowAction {
     if (chatId === undefined) delete out.chat_id
     else out.chat_id = chatId
   }
+  if (type === 'send_message') {
+    if (out.keyboard === undefined || out.keyboard === null) {
+      delete out.keyboard
+    } else {
+      const keyboardResult = normalizeKeyboardPayload(out.keyboard)
+      if (keyboardResult.ok) {
+        if (keyboardResult.payload !== null) out.keyboard = keyboardResult.payload
+        else delete out.keyboard
+      }
+      // Keyboard invalid dipertahankan agar validateBuilder dapat menolaknya;
+      // payload tidak dikirim AutomationPage selama validasi gagal.
+    }
+  }
   if (type === 'add_label' && typeof out.label === 'string') out.label = out.label.trim()
   if (type === 'send_template' && typeof out.template_id === 'string') {
     out.template_id = out.template_id.trim()
@@ -285,6 +305,12 @@ function triggerNodeToConfig(node: TriggerNode): Record<string, unknown> {
   } else {
     delete config.command
   }
+  if (node.triggerType === 'callback') {
+    if (value) config.callback_data = value
+    else delete config.callback_data
+  } else {
+    delete config.callback_data
+  }
   return config
 }
 
@@ -316,6 +342,10 @@ export function validateBuilder(state: BuilderState, meta: { botId: string; name
   if (state.trigger.triggerType === 'command' && !state.trigger.triggerValue.trim()) {
     errors.push('Trigger command: command pemicu tidak boleh kosong.')
   }
+  if (state.trigger.triggerType === 'callback') {
+    const callbackError = validateCallbackData(state.trigger.triggerValue.trim())
+    if (callbackError) errors.push(`Trigger callback: ${callbackError}`)
+  }
   state.conditions.forEach((condition, i) => {
     if (!condition.value.trim()) {
       errors.push(`Condition ${i + 1}: nilai/kata kunci tidak boleh kosong.`)
@@ -326,9 +356,16 @@ export function validateBuilder(state: BuilderState, meta: { botId: string; name
     const action = node.action
     const label = `Action ${i + 1} (${actionLabel(action.type)})`
     switch (action.type) {
-      case 'send_message':
+      case 'send_message': {
         if (!String(action.text ?? '').trim()) errors.push(`${label}: teks balasan tidak boleh kosong.`)
+        if (action.keyboard !== undefined && action.keyboard !== null) {
+          const keyboardResult = normalizeKeyboardPayload(action.keyboard)
+          if (!keyboardResult.ok) {
+            errors.push(`${label}: keyboard tidak valid. ${keyboardResult.errors.join(' ')}`)
+          }
+        }
         break
+      }
       case 'notify_admin':
         if (!String(action.text ?? '').trim()) errors.push(`${label}: teks notifikasi tidak boleh kosong.`)
         if (
@@ -399,6 +436,7 @@ export function conditionOperatorLabel(operator?: string): string {
 export function triggerSummary(node: TriggerNode): string {
   if (node.triggerType === 'keyword') return node.triggerValue ? `Kata kunci: "${node.triggerValue}"` : 'Kata kunci belum diisi'
   if (node.triggerType === 'command') return node.triggerValue ? `Command: ${node.triggerValue}` : 'Command belum diisi'
+  if (node.triggerType === 'callback') return node.triggerValue ? `Callback: ${node.triggerValue}` : 'Callback belum diisi'
   return triggerLabel(node.triggerType)
 }
 

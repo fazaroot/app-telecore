@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::bot::get_bot_token;
+use crate::bot::keyboard::normalize_optional_keyboard;
 use crate::bot::telegram::{SendMediaParams, SendMessageParams};
 use crate::error::{AppError, AppResult, Envelope};
 use crate::models::{new_id, now_rfc3339, Message, Paginated, Pagination};
@@ -120,6 +121,10 @@ pub fn validate_send_message(req: &SendMessageRequest) -> AppResult<()> {
             ));
         }
     }
+    // Keyboard (reply_markup/keyboard) divalidasi untuk semua jenis
+    // kiriman; payload yang dikirim adalah hasil normalisasi (lihat
+    // send_message), bukan JSON mentah.
+    normalize_optional_keyboard(req.reply_markup.as_ref())?;
     if let Some(group) = &req.media_group {
         if group.is_empty() || group.len() > 10 {
             return Err(AppError::Validation(
@@ -334,6 +339,10 @@ pub async fn send_message(
     Json(mut req): Json<SendMessageRequest>,
 ) -> AppResult<Json<Envelope<Message>>> {
     validate_send_message(&req)?;
+    // Ganti reply_markup mentah dengan hasil normalisasi agar payload
+    // yang benar-benar dikirim ke Telegram ternormalisasi (mis.
+    // url+callback_data menjadi url saja).
+    req.reply_markup = normalize_optional_keyboard(req.reply_markup.as_ref())?;
     // Template variables v1.1: render {{first_name}} / {{username}} /
     // {{chat_title}} dari data penerima di DB (hanya bila teks mengandung
     // placeholder, agar pesan biasa tidak kena query DB tambahan).
@@ -1243,6 +1252,75 @@ mod tests {
         let bytes = decode_data_url("data:image/png;base64,aGk=").unwrap();
         assert_eq!(bytes, b"hi");
         assert!(decode_data_url("data:image/png;base64,!!!").is_err());
+    }
+
+    #[test]
+    fn validation_rejects_invalid_keyboard() {
+        let mut req = base_req();
+        req.reply_markup = Some(json!({"inline_keyboard": [[{"text": "X", "url": "ftp://x"}]]}));
+        assert!(validate_send_message(&req).is_err());
+        let mut req = base_req();
+        req.reply_markup = Some(json!({"inline_keyboard": []}));
+        assert!(validate_send_message(&req).is_err());
+    }
+
+    #[tokio::test]
+    async fn send_message_sends_normalized_keyboard_not_raw() {
+        use crate::bot::telegram::test_support::fake_telegram_server;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let (base, rx) = fake_telegram_server(
+            r#"{"ok":true,"result":{"message_id":7,"from":{"id":111111111,"is_bot":true,"first_name":"Test"},"chat":{"id":123,"type":"private"},"date":1793412000,"text":"ok"}}"#,
+        );
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(":memory:")
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let config = crate::config::Config {
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            database_url: "sqlite::memory:".to_string(),
+            api_key: "test-key".to_string(),
+            rust_log: "info".to_string(),
+            data_dir: None,
+            encryption_key: None,
+        };
+        let crypto = std::sync::Arc::new(crate::security::Crypto::from_key_bytes([9u8; 32]));
+        let token = format!("111111111:{}", "FAKE".repeat(9));
+        let encrypted = crypto.encrypt(&token).unwrap();
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO bots (id, name, telegram_id, token_encrypted, token_masked, status, created_at, updated_at) \
+             VALUES ('bot-1', 'Bot Test', 111111111, ?, '****', 'connected', ?, ?)",
+        )
+        .bind(&encrypted)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let telegram = crate::bot::telegram::TelegramClient::with_base_url(base).unwrap();
+        let state = AppState::new(pool, config, crypto, telegram);
+
+        let mut req = base_req();
+        // url + callback_data: payload terkirim harus url saja.
+        req.reply_markup = Some(json!({
+            "inline_keyboard": [[{"text": "Situs", "url": "https://example.com", "callback_data": "cmd:menu"}]]
+        }));
+        let Json(envelope) = send_message(State(state), Json(req)).await.unwrap();
+        assert_eq!(envelope.data.unwrap().status, "sent");
+        let sent_req = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(sent_req.contains("sendMessage"));
+        assert!(sent_req.contains("https://example.com"));
+        assert!(
+            !sent_req.contains("callback_data"),
+            "payload harus ternormalisasi (url saja), bukan JSON mentah: {sent_req}"
+        );
     }
 
     #[test]

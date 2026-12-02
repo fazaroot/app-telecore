@@ -632,6 +632,24 @@ impl TelegramClient {
         self.call(token, "answerPreCheckoutQuery", &body).await
     }
 
+    // --- Callback query (v1.9) ---
+
+    /// Jawab callback query tanpa teks (menghentikan indikator loading
+    /// di tombol inline). Kegagalan pemanggil tidak menghentikan rute
+    /// callback — pemanggil mengabaikan error-nya.
+    pub async fn answer_callback_query(
+        &self,
+        token: &str,
+        callback_query_id: &str,
+    ) -> AppResult<bool> {
+        self.call(
+            token,
+            "answerCallbackQuery",
+            &serde_json::json!({"callback_query_id": callback_query_id}),
+        )
+        .await
+    }
+
     // --- Commands ---
 
     pub async fn set_my_commands(
