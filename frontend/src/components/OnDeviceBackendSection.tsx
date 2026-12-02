@@ -1,12 +1,17 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, ClipboardCopy, Play, Smartphone, Square, Stethoscope, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ClipboardCopy, Play, RotateCw, ShieldCheck, Smartphone, Square, Stethoscope, XCircle } from 'lucide-react'
 import {
+  getDiagnosticReport,
   getOnDeviceConnection,
   getOnDeviceSpecs,
   getOnDeviceStatus,
+  getSupervisorStatus,
+  openBatterySettings,
+  restartOnDeviceBackend,
   runOnDeviceSelfTest,
   setOnDeviceAutoStart,
+  setSupervisorEnabled,
   startOnDeviceBackend,
   stopOnDeviceBackend,
   type SelfTestResult,
@@ -26,6 +31,12 @@ function specBadge(status: SpecItem['status']) {
   if (status === 'pass') return <Badge tone="success">Lolos</Badge>
   if (status === 'warning') return <Badge tone="warning">Peringatan</Badge>
   return <Badge tone="danger">Gagal</Badge>
+}
+
+function formatTimestamp(ts: number | null): string {
+  if (ts === null || ts === undefined) return '—'
+  const date = new Date(ts)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('id-ID')
 }
 
 /**
@@ -52,6 +63,11 @@ export function OnDeviceBackendSection() {
   const statusQuery = useQuery({
     queryKey: ['ondevice', 'status'],
     queryFn: () => getOnDeviceStatus(),
+    refetchInterval: 5000,
+  })
+  const supervisorQuery = useQuery({
+    queryKey: ['ondevice', 'supervisor'],
+    queryFn: () => getSupervisorStatus(),
     refetchInterval: 5000,
   })
 
@@ -115,9 +131,53 @@ export function OnDeviceBackendSection() {
     onError: (e: Error) => pushToast(`Tes backend perangkat gagal: ${e.message}`, 'error'),
   })
 
+  const supervisorToggleMutation = useMutation({
+    mutationFn: (enabled: boolean) => setSupervisorEnabled(enabled),
+    onSuccess: (next) => {
+      pushToast(next.enabled ? 'Supervisor backend diaktifkan.' : 'Supervisor backend dinonaktifkan.', 'success')
+      invalidateOnDevice()
+    },
+    onError: (e: Error) => pushToast(e.message, 'error'),
+  })
+
+  const supervisorRestartMutation = useMutation({
+    mutationFn: () => restartOnDeviceBackend(),
+    onSuccess: () => {
+      pushToast('Backend lokal dimulai ulang.', 'success')
+      invalidateOnDevice()
+    },
+    onError: (e: Error) => pushToast(`Gagal memulai ulang backend: ${e.message}`, 'error'),
+  })
+
+  const batterySettingsMutation = useMutation({
+    mutationFn: () => openBatterySettings(),
+    onSuccess: (result) => {
+      pushToast(
+        result.opened ? 'Pengaturan baterai dibuka.' : 'Pengaturan baterai tidak dapat dibuka.',
+        result.opened ? 'success' : 'error',
+      )
+    },
+    onError: (e: Error) => pushToast(e.message, 'error'),
+  })
+
+  const copyDiagnosticReport = async () => {
+    try {
+      const result = await getDiagnosticReport()
+      if (!result.available || !result.report) {
+        pushToast(result.message ?? 'Laporan diagnostik tidak tersedia.', 'error')
+        return
+      }
+      await navigator.clipboard.writeText(result.report)
+      pushToast('Laporan diagnostik disalin.', 'success')
+    } catch (e) {
+      pushToast(`Gagal menyalin laporan diagnostik: ${e instanceof Error ? e.message : 'tidak diketahui'}`, 'error')
+    }
+  }
+
   const specs = specsQuery.data ?? null
   const gate = specs?.gate ?? null
   const status = statusQuery.data ?? null
+  const supervisor = supervisorQuery.data ?? null
   const available = specs?.available === true || status?.available === true
   const running = status?.running === true
   const eligible = gate?.eligible === true
@@ -312,6 +372,92 @@ export function OnDeviceBackendSection() {
               mungkin tertunda saat layar mati. Sistem (terutama ROM agresif) tetap dapat menghentikan backend
               di latar belakang.
             </p>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-ink/10 p-3 dark:border-darktext/10">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold">
+              <ShieldCheck className="h-4 w-4" /> Supervisor Backend
+            </h3>
+            {supervisorQuery.isLoading ? (
+              <p className="text-sm text-ink/60 dark:text-darktext/60">Memeriksa supervisor…</p>
+            ) : !supervisor ? (
+              <p className="text-sm text-ink/60 dark:text-darktext/60">Status supervisor belum tersedia.</p>
+            ) : !supervisor.available ? (
+              <p className="rounded-xl bg-amber-500/15 p-3 text-sm text-amber-700 dark:text-amber-400">
+                {supervisor.message ?? 'Supervisor backend hanya tersedia di aplikasi Android TeleCore versi terbaru.'}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1 text-sm">
+                  <p className="flex flex-wrap items-center gap-1.5 font-medium">
+                    {`Supervisor: ${supervisor.enabled ? 'Aktif' : 'Nonaktif'}`}
+                    {supervisor.enabled ? <Badge tone="success">Aktif</Badge> : <Badge>Nonaktif</Badge>}
+                  </p>
+                  <p>{`Backend native: ${supervisor.nativeRunning ? 'Berjalan' : 'Berhenti'}`}</p>
+                  <p>{`Health: ${supervisor.healthOk ? 'OK' : 'Belum OK'}`}</p>
+                  <p>{`Jumlah restart: ${supervisor.restartCount}`}</p>
+                  <p>{`Restart terakhir: ${formatTimestamp(supervisor.lastRestartAt)}`}</p>
+                  <p>{`Alasan restart terakhir: ${supervisor.lastRestartReason ?? '—'}`}</p>
+                  <p>{`Health OK terakhir: ${formatTimestamp(supervisor.lastHealthOkAt)}`}</p>
+                  <p>{`Backend dimulai: ${formatTimestamp(supervisor.backendStartedAt)}`}</p>
+                  {supervisor.nextRestartAt !== null && (
+                    <p>{`Restart berikutnya: ${formatTimestamp(supervisor.nextRestartAt)}`}</p>
+                  )}
+                  {supervisor.lastError && (
+                    <p className="rounded-xl bg-danger/10 p-3 text-danger">Error supervisor: {supervisor.lastError}</p>
+                  )}
+                </div>
+
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium">Supervisor aktif (restart otomatis terbatas)</span>
+                  <input
+                    type="checkbox"
+                    aria-label="Supervisor aktif"
+                    checked={supervisor.enabled}
+                    disabled={supervisorToggleMutation.isPending}
+                    onChange={(e) => supervisorToggleMutation.mutate(e.target.checked)}
+                    className="h-5 w-5 accent-primary"
+                  />
+                </label>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => supervisorRestartMutation.mutate()}
+                    disabled={supervisorRestartMutation.isPending}
+                    className="flex items-center gap-1 rounded-full bg-primary/10 px-4 py-2 text-sm font-bold text-primary disabled:opacity-50"
+                  >
+                    <RotateCw className="h-4 w-4" />{' '}
+                    {supervisorRestartMutation.isPending ? 'Memulai ulang…' : 'Restart backend'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyDiagnosticReport()}
+                    className="flex items-center gap-1 rounded-full bg-ink/10 px-4 py-2 text-sm font-bold dark:bg-darktext/10"
+                  >
+                    <ClipboardCopy className="h-4 w-4" /> Salin laporan diagnostik
+                  </button>
+                </div>
+
+                {supervisor.batteryOptimizationActive && (
+                  <div className="space-y-2 rounded-xl bg-amber-500/15 p-3 text-sm text-amber-700 dark:text-amber-400">
+                    <p>
+                      Optimasi baterai aktif: sistem dapat menghentikan backend lokal di latar belakang.
+                      Kecualikan TeleCore dari optimasi baterai agar supervisor bisa menjaga backend tetap
+                      berjalan.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => batterySettingsMutation.mutate()}
+                      disabled={batterySettingsMutation.isPending}
+                      className="rounded-full bg-amber-500/20 px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                    >
+                      {batterySettingsMutation.isPending ? 'Membuka…' : 'Buka pengaturan baterai'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

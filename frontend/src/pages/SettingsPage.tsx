@@ -8,6 +8,7 @@ import { DEFAULT_BASE_URL, useSettingsStore, useUiStore, type BackendMode } from
 import { Badge, Card, EmptyState, ErrorState, LoadingSpinner, PageHeader } from '../components/ui'
 import { ConfirmDialog } from '../components/Modal'
 import { AiProvidersSection } from '../components/AiProvidersSection'
+import { MigrationSection } from '../components/MigrationSection'
 import { OnDeviceBackendSection } from '../components/OnDeviceBackendSection'
 import type { AutoBackupSettings, Backup } from '../types'
 
@@ -264,6 +265,8 @@ export function SettingsPage() {
       </Card>
       )}
 
+      <MigrationSection />
+
       <Card>
         <h2 className="mb-3 font-bold">Tampilan & Bahasa</h2>
         <div className="space-y-3">
@@ -482,7 +485,7 @@ export function SettingsPage() {
         <dl className="space-y-1 text-sm">
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Aplikasi</dt>
-            <dd className="font-medium">TeleCore v1.5.0</dd>
+            <dd className="font-medium">TeleCore v1.6.0</dd>
           </div>
           <div className="flex justify-between">
             <dt className="text-ink/60 dark:text-darktext/60">Backend</dt>

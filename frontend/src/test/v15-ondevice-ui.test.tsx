@@ -37,6 +37,27 @@ vi.mock('../api/onDeviceBackend', () => ({
   getOnDeviceConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:1945', apiKey: 'x' })),
   setOnDeviceAutoStart: vi.fn(async () => ({})),
   runOnDeviceSelfTest: vi.fn(async () => ({ ok: true, steps: [], raw: 'ok' })),
+  // v1.6: supervisor (mock aditif agar panel supervisor tidak crash)
+  getSupervisorStatus: vi.fn(async () => ({
+    available: true,
+    enabled: true,
+    expectedRunning: true,
+    nativeRunning: true,
+    healthOk: true,
+    restartCount: 0,
+    lastRestartAt: null,
+    lastRestartReason: null,
+    lastHealthOkAt: null,
+    backendStartedAt: null,
+    nextRestartAt: null,
+    batteryOptimizationActive: false,
+    lastError: null,
+  })),
+  setSupervisorEnabled: vi.fn(async () => ({})),
+  restartOnDeviceBackend: vi.fn(async () => ({})),
+  restartBackend: vi.fn(async () => ({})),
+  getDiagnosticReport: vi.fn(async () => ({ available: true, report: 'laporan' })),
+  openBatterySettings: vi.fn(async () => ({ available: true, opened: true })),
 }))
 
 import { OnDeviceBackendSection } from '../components/OnDeviceBackendSection'

@@ -59,11 +59,31 @@ fitur berbayar di TeleCore.
 - **Live Logs** — halaman Logs: 200 baris log server terakhir, live via
   WebSocket (fallback polling 5 detik).
 - **Per-bot analytics** — breakdown statistik per bot + export CSV.
-- Versi: backend `1.5.0` (`/api/health`), aplikasi `TeleCore v1.5.0`.
+- Versi: backend `1.6.0` (`/api/health`), aplikasi `TeleCore v1.6.0`.
 - **v1.2.1** — perbaikan bug halaman My Bots blank putih: form AI di modal
   pengaturan bot dereferensi `configBot` yang masih null saat halaman
   di-render. Ditambah `ErrorBoundary` agar error render menampilkan layar
   error yang bisa dipulihkan, bukan layar putih.
+
+## Yang baru di v1.6.0 — Migrasi data + supervisor backend lokal
+
+Semua fitur di bawah ini **gratis, tanpa paywall di mana pun**.
+
+- **Migrasi data Remote ↔ On-device.** Settings → Migrasi Data membuat
+  paket `.telecore-migration` terenkripsi Argon2id + AES-256-GCM berisi
+  snapshot database dan kunci enkripsi sumber. Impor bersifat ganti-semua
+  dan atomik: secret (token bot, secret webhook, kunci AI, passphrase
+  auto-backup) didekripsi dengan kunci sumber lalu dienkripsi ulang dengan
+  kunci tujuan, backup pra-impor dibuat otomatis, dan polling dimulai
+  ulang. Preview menampilkan jumlah data dan peringatan tanpa mengubah
+  database. Paket juga bisa dikirim sebagai dokumen lewat bot Telegram.
+  Lihat [docs/MIGRATION.md](docs/MIGRATION.md).
+- **Supervisor backend lokal.** Backend on-device diawasi tiap 60 detik;
+  bila proses native mati atau health gagal 2 kali berurutan, backend
+  di-restart dengan backoff (30–300 detik, maksimal 5 kali per jam).
+  Panel supervisor menampilkan status, riwayat restart, peringatan
+  optimasi baterai, dan laporan diagnostik siap salin yang teredaksi.
+  Supervisor tidak bisa mengalahkan force-stop oleh user/OEM.
 
 ## Yang baru di v1.5.0 — Backend on-device (di perangkat ini)
 

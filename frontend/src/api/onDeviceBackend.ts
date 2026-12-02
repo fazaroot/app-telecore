@@ -13,6 +13,11 @@ import { useSettingsStore } from '../stores/settings'
  *                      wakeLock, nativeLoaded, nativeLoadError, notificationsEnabled }
  *   getConnection()→ { baseUrl: 'http://127.0.0.1:1945', apiKey }
  *   setAutoStart({ autoStart?, wakeLock? }) → status
+ *   getSupervisorStatus() → status supervisor (v1.6)
+ *   setSupervisorEnabled({ enabled }) → status supervisor
+ *   restartBackend() → status supervisor
+ *   getDiagnosticReport() → { report }
+ *   openBatterySettings() → { opened }
  *
  * Di web / non-Android semua fungsi mengembalikan status "tidak tersedia"
  * secara jujur tanpa throw.
@@ -72,6 +77,33 @@ export interface OnDeviceConnection {
   apiKey: string
 }
 
+/** Status supervisor backend lokal (kontrak plugin v1.6, apa adanya dari native). */
+export interface NativeSupervisorStatus {
+  enabled: boolean
+  expectedRunning: boolean
+  nativeRunning: boolean
+  healthOk: boolean
+  restartCount: number
+  lastRestartAt: number | null
+  lastRestartReason: string | null
+  lastHealthOkAt: number | null
+  backendStartedAt: number | null
+  nextRestartAt: number | null
+  batteryOptimizationActive: boolean
+  lastError: string | null
+}
+
+export interface SupervisorStatus extends NativeSupervisorStatus {
+  available: boolean
+  message?: string
+}
+
+export interface DiagnosticReport {
+  available: boolean
+  report: string
+  message?: string
+}
+
 export interface TeleCoreBackendPlugin {
   getSpecs(): Promise<NativeSpecsResult>
   start(): Promise<Omit<OnDeviceStatus, 'available'>>
@@ -79,6 +111,11 @@ export interface TeleCoreBackendPlugin {
   status(): Promise<Omit<OnDeviceStatus, 'available'>>
   getConnection(): Promise<OnDeviceConnection>
   setAutoStart(options: { autoStart?: boolean; wakeLock?: boolean }): Promise<Omit<OnDeviceStatus, 'available'>>
+  getSupervisorStatus(): Promise<NativeSupervisorStatus>
+  setSupervisorEnabled(options: { enabled: boolean }): Promise<NativeSupervisorStatus>
+  restartBackend(): Promise<NativeSupervisorStatus>
+  getDiagnosticReport(): Promise<{ report: string }>
+  openBatterySettings(): Promise<{ opened: boolean }>
 }
 
 const TeleCoreBackend = registerPlugin<TeleCoreBackendPlugin>('TeleCoreBackend')
@@ -310,6 +347,109 @@ export async function setOnDeviceAutoStart(
 ): Promise<OnDeviceStatus> {
   if (!isOnDeviceBackendAvailable()) return unavailableStatus()
   return toStatus(await plugin.setAutoStart({ autoStart, wakeLock }))
+}
+
+// ---------------------------------------------------------------------------
+// Supervisor backend lokal (v1.6)
+// ---------------------------------------------------------------------------
+
+const SUPERVISOR_UNAVAILABLE_MESSAGE = 'Supervisor backend hanya tersedia di aplikasi Android TeleCore versi terbaru.'
+
+function unavailableSupervisor(message: string = UNAVAILABLE_MESSAGE): SupervisorStatus {
+  return {
+    available: false,
+    enabled: false,
+    expectedRunning: false,
+    nativeRunning: false,
+    healthOk: false,
+    restartCount: 0,
+    lastRestartAt: null,
+    lastRestartReason: null,
+    lastHealthOkAt: null,
+    backendStartedAt: null,
+    nextRestartAt: null,
+    batteryOptimizationActive: false,
+    lastError: null,
+    message,
+  }
+}
+
+function toSupervisorStatus(raw: NativeSupervisorStatus): SupervisorStatus {
+  return {
+    available: true,
+    enabled: Boolean(raw.enabled),
+    expectedRunning: Boolean(raw.expectedRunning),
+    nativeRunning: Boolean(raw.nativeRunning),
+    healthOk: Boolean(raw.healthOk),
+    restartCount: typeof raw.restartCount === 'number' ? raw.restartCount : 0,
+    lastRestartAt: raw.lastRestartAt ?? null,
+    lastRestartReason: raw.lastRestartReason ?? null,
+    lastHealthOkAt: raw.lastHealthOkAt ?? null,
+    backendStartedAt: raw.backendStartedAt ?? null,
+    nextRestartAt: raw.nextRestartAt ?? null,
+    batteryOptimizationActive: Boolean(raw.batteryOptimizationActive),
+    lastError: raw.lastError ?? null,
+  }
+}
+
+export async function getSupervisorStatus(
+  plugin: TeleCoreBackendPlugin = TeleCoreBackend,
+): Promise<SupervisorStatus> {
+  if (!isOnDeviceBackendAvailable()) return unavailableSupervisor()
+  if (typeof plugin.getSupervisorStatus !== 'function') {
+    return unavailableSupervisor(SUPERVISOR_UNAVAILABLE_MESSAGE)
+  }
+  try {
+    return toSupervisorStatus(await plugin.getSupervisorStatus())
+  } catch (e) {
+    return {
+      ...unavailableSupervisor(),
+      available: true,
+      lastError: e instanceof Error ? e.message : 'Gagal membaca status supervisor.',
+    }
+  }
+}
+
+export async function setSupervisorEnabled(
+  enabled: boolean,
+  plugin: TeleCoreBackendPlugin = TeleCoreBackend,
+): Promise<SupervisorStatus> {
+  if (!isOnDeviceBackendAvailable() || typeof plugin.setSupervisorEnabled !== 'function') {
+    return unavailableSupervisor(SUPERVISOR_UNAVAILABLE_MESSAGE)
+  }
+  return toSupervisorStatus(await plugin.setSupervisorEnabled({ enabled }))
+}
+
+export async function restartOnDeviceBackend(
+  plugin: TeleCoreBackendPlugin = TeleCoreBackend,
+): Promise<SupervisorStatus> {
+  if (!isOnDeviceBackendAvailable() || typeof plugin.restartBackend !== 'function') {
+    return unavailableSupervisor(SUPERVISOR_UNAVAILABLE_MESSAGE)
+  }
+  return toSupervisorStatus(await plugin.restartBackend())
+}
+
+/** Alias mengikuti nama metode plugin native. */
+export const restartBackend = restartOnDeviceBackend
+
+export async function getDiagnosticReport(
+  plugin: TeleCoreBackendPlugin = TeleCoreBackend,
+): Promise<DiagnosticReport> {
+  if (!isOnDeviceBackendAvailable() || typeof plugin.getDiagnosticReport !== 'function') {
+    return { available: false, report: '', message: SUPERVISOR_UNAVAILABLE_MESSAGE }
+  }
+  const result = await plugin.getDiagnosticReport()
+  return { available: true, report: result.report ?? '' }
+}
+
+export async function openBatterySettings(
+  plugin: TeleCoreBackendPlugin = TeleCoreBackend,
+): Promise<{ available: boolean; opened: boolean }> {
+  if (!isOnDeviceBackendAvailable() || typeof plugin.openBatterySettings !== 'function') {
+    return { available: false, opened: false }
+  }
+  const result = await plugin.openBatterySettings()
+  return { available: true, opened: Boolean(result.opened) }
 }
 
 // ---------------------------------------------------------------------------

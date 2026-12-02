@@ -151,6 +151,12 @@ jobs:
           fi
           ls -lh "$SO"
 
+      - name: Android unit tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
       - name: Build debug APK
         working-directory: android
         run: |

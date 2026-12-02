@@ -18,6 +18,7 @@ pub mod inbox;
 pub mod logs;
 pub mod mcp;
 pub mod messages;
+pub mod migration;
 pub mod notifications;
 pub mod outgoing_webhooks;
 pub mod payments;
@@ -41,6 +42,18 @@ use crate::state::AppState;
 use crate::websocket;
 
 pub fn build_router(state: AppState) -> Router<()> {
+    // Migrasi data (v1.6): unggahan paket bisa besar -> batas body 64 MB
+    // khusus route ini (lebih besar dari batas global 55 MB).
+    let migration = Router::new()
+        .route("/migration/export", post(migration::export_migration))
+        .route("/migration/preview", post(migration::preview_migration))
+        .route("/migration/import", post(migration::import_migration))
+        .route(
+            "/migration/export-to-telegram",
+            post(migration::export_to_telegram),
+        )
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
+
     let api = Router::new()
         // Bots
         .route("/bots", get(bots::list_bots).post(bots::create_bot))
@@ -276,6 +289,7 @@ pub fn build_router(state: AppState) -> Router<()> {
             "/settings",
             get(settings::get_settings).put(settings::update_settings),
         )
+        .merge(migration)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

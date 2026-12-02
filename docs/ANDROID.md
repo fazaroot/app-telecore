@@ -100,6 +100,28 @@ Tidak ada build Gradle lokal — APK hanya dibangun di GitHub Actions.
    mentahnya bila perlu dilaporkan. Aktifkan auto-start bila backend lokal
    harus mencoba jalan lagi setelah perangkat restart (best-effort).
 
+### Supervisor backend lokal (v1.6)
+
+Selama backend lokal diharapkan berjalan, service mengawasi kesehatan
+backend tiap 60 detik. Backend dianggap sehat bila proses native berjalan
+dan `GET /api/health` menjawab 200. Bila proses native mati, atau health
+gagal 2 kali berurutan, supervisor me-restart backend dengan backoff
+(30, 60, 120, lalu 300 detik) dan batas maksimal 5 restart per jam.
+Menghentikan backend manual dari aplikasi menekan restart otomatis sampai
+backend dimulai lagi manual.
+
+Panel supervisor di Settings menampilkan status, jumlah restart, restart
+terakhir beserta alasannya, dan health terakhir. Di sana juga ada toggle
+supervisor, tombol Restart backend, peringatan optimasi baterai beserta
+tombol membuka pengaturan baterai, dan tombol menyalin laporan
+diagnostik (ringkasan spesifikasi, status service/health, riwayat
+restart, error terakhir teredaksi — tanpa API key, kunci enkripsi, atau
+token).
+
+Batas jujur: supervisor tidak bisa mengalahkan force-stop oleh user atau
+OEM. Bila aplikasi di-force-stop, backend lokal berhenti sampai aplikasi
+dibuka lagi.
+
 ### Mode remote server
 
 1. Jalankan backend di mesin yang terjangkau dari HP:
@@ -154,7 +176,7 @@ Untuk penggunaan di luar jaringan rumah tepercaya:
 | applicationId | `com.telecore.app` |
 | minSdk | 26 (Android 8.0) |
 | compileSdk / targetSdk | 35 |
-| versionCode / versionName | 1 / `1.5.0` |
+| versionCode / versionName | 1 / `1.6.0` |
 | Capacitor | 7.x (`@capacitor/core` 7.6.x) |
 | Gradle wrapper | 8.11.1, AGP 8.7.2, JDK 21 (di CI) |
 

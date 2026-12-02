@@ -24,13 +24,26 @@ const KEY_FILE: &str = "telecore.key";
 
 pub struct Crypto {
     cipher: Aes256Gcm,
+    /// Byte kunci mentah, disimpan hanya untuk migrasi data (paket
+    /// .telecore-migration membawa kunci sumber agar secret bisa
+    /// ditransformasi ke kunci tujuan). TIDAK PERNAH diekspos lewat
+    /// API/log/Debug — akses hanya crate-private via [`Crypto::key_bytes`].
+    key: [u8; 32],
 }
 
 impl Crypto {
     pub fn from_key_bytes(key: [u8; 32]) -> Self {
         Self {
             cipher: Aes256Gcm::new(&key.into()),
+            key,
         }
+    }
+
+    /// Byte kunci enkripsi (crate-private, hanya untuk migrasi data).
+    /// Pemanggil wajib memperlakukannya sebagai secret: tidak boleh
+    /// ditulis ke log, respons API, atau pesan error.
+    pub(crate) fn key_bytes(&self) -> [u8; 32] {
+        self.key
     }
 
     /// Muat kunci dari env, atau muat/generate file `telecore.key` di cwd.

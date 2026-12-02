@@ -64,10 +64,11 @@ impl PollingManager {
         self.tasks.lock().unwrap().contains_key(bot_id)
     }
 
-    /// Hentikan semua task polling dan tunggu sampai benar-benar selesai.
-    /// Setelah ini manager menolak `start` baru (shutdown server).
-    pub async fn stop_all(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+    /// Hentikan semua task polling yang sedang berjalan TANPA menandai
+    /// manager sebagai berhenti: `start` tetap diterima sesudahnya.
+    /// Dipakai restart polling setelah impor migrasi data (v1.6);
+    /// shutdown server tetap memakai [`PollingManager::stop_all`].
+    pub async fn stop_tasks(&self) {
         let handles: Vec<JoinHandle<()>> =
             self.tasks.lock().unwrap().drain().map(|(_, h)| h).collect();
         for h in &handles {
@@ -76,6 +77,13 @@ impl PollingManager {
         for h in handles {
             let _ = h.await;
         }
+    }
+
+    /// Hentikan semua task polling dan tunggu sampai benar-benar selesai.
+    /// Setelah ini manager menolak `start` baru (shutdown server).
+    pub async fn stop_all(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.stop_tasks().await;
     }
 }
 
